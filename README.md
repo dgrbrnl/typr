@@ -35,8 +35,9 @@ how to disable it for that filetype which you can read using the buffer-scoped o
 
 Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
 
-- **Test types**: sentences (one real 10-word sentence of common words, the
-  default), words (10 of the 1,000 most common), drill (words packed with your
+- **Test types**: sentences (the default: 418 grammar sentences from B1 to
+  C1, each tagged with its level and grammar point, shown above the text;
+  `g` picks a level), words (10 of the 1,000 most common), drill (words packed with your
   weakest keys and slowest letter pairs), code (lines or blocks from the git
   repo Neovim runs in; `f` language, `>` indentation), symbols, shell (your zsh
   history, secrets filtered), names (identifiers from your code), numbers,
@@ -54,11 +55,15 @@ Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
 - `?` in the test window lists every key.
 
 Switches are globals: `typr_pace_wpm` ("auto", a number, 0), `typr_stop_on_error`,
-`typr_capitals`, `typr_weak_keys`, `typr_duration`, `typr_daily_goal`,
+`typr_capitals`, `typr_weak_keys`, `typr_level`, `typr_duration`, `typr_daily_goal`,
 `typr_pace_min_accuracy`, `typr_code_dirs`, `typr_code_lang`, `typr_code_indent`,
 `typr_warmup`, `typr_ghost`. Stats per mode: `stdpath("data")/typr_plus.json`.
 
-Word list: Monkeytype english_1k. Sentences: Tatoeba (CC BY 2.0 FR).
+Word list: Monkeytype english_1k. Sentences: written for this fork, grouped
+by grammar point (`lua/typr/constants/sentences.lua`).
+
+Tests: `tests/run.sh` (headless; clones volt into `.tests/` on first run),
+also run by GitHub Actions on every push.
 
 # Mappings
 

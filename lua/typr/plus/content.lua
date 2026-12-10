@@ -22,7 +22,7 @@ M.modes = { "phrases", "words", "drill", "code" } -- what p cycles through
 
 -- Every test type: <Leader>zm / m picks one, :TyprTest {name} starts it.
 M.catalog = {
-  { name = "sentences", mode = "phrases", desc = "one 10-word sentence of common words" },
+  { name = "sentences", mode = "phrases", desc = "a grammar sentence, B1 to C1 (g: level)" },
   { name = "words", mode = "words", desc = "10 of the 1,000 most common words" },
   { name = "drill", mode = "drill", desc = "words packed with your weak keys and slow pairs" },
   { name = "code", mode = "code", desc = "a line from your own code" },
@@ -98,6 +98,20 @@ end
 
 -- 8 random candidates, one drawn with weight 1 + 2 x score: leans on the
 -- focus and still varies.
+-- The sentences the level filter allows (vim.g.typr_level: B1, B2, C1;
+-- nil: all). Entries are { text, level, topic }.
+local function allowed(sentences)
+  local level = vim.g.typr_level
+  if not level then
+    return sentences
+  end
+  local out = vim.tbl_filter(function(s)
+    return s[2] == level
+  end, sentences)
+  return #out > 0 and out or sentences
+end
+
+-- Returns an entry { text, level, topic } of the pool.
 local function pick_sentence(state, sentences)
   local keys, slow = {}, {}
   if vim.g.typr_weak_keys then
@@ -106,11 +120,15 @@ local function pick_sentence(state, sentences)
   local focused = #keys + #slow > 0
   local cands, weights, total = {}, {}, 0
   for _ = 1, (focused and 8 or 1) do
+    -- not one of the last 50 shown (a few tries: a level's pool is small)
     local idx
-    repeat
+    for _ = 1, 20 do
       idx = math.random(1, #sentences)
-    until not recent_set[idx]
-    local score = focused and M.score(sentences[idx], keys, slow) or 0
+      if not recent_set[sentences[idx][1]] then
+        break
+      end
+    end
+    local score = focused and M.score(sentences[idx][1], keys, slow) or 0
     cands[#cands + 1], weights[#weights + 1] = idx, 1 + 2 * score
     total = total + weights[#weights]
   end
@@ -118,10 +136,10 @@ local function pick_sentence(state, sentences)
   for i, w in ipairs(weights) do
     r = r - w
     if r <= 0 then
-      return cands[i]
+      return sentences[cands[i]]
     end
   end
-  return cands[#cands]
+  return sentences[cands[#cands]]
 end
 
 -- code -------------------------------------------------------------------
@@ -130,7 +148,7 @@ local exts = {}
 for _, e in ipairs { "java", "ts", "tsx", "js", "jsx", "lua", "py", "go", "kt", "rs", "swift", "sh", "c", "cpp", "rb" } do
   exts[e] = true
 end
-local skip = { "vendor/", "node_modules/", "%.min%.", "typr_sentences", "typr_words", "dist/", "build/", "generated" }
+local skip = { "vendor/", "node_modules/", "%.min%.", "constants/", "dist/", "build/", "generated" }
 local files_cache = {}
 
 local function roots()
@@ -374,14 +392,17 @@ function M.build(utils, state)
     end,
     phrases = function()
       local lines = {}
+      local pool = allowed(sentences)
+      S.sentence = nil
       for i = 1, state.linecount do
-        local idx = pick_sentence(state, sentences)
-        recent[#recent + 1] = idx
-        recent_set[idx] = true
+        local entry = pick_sentence(state, pool)
+        recent[#recent + 1] = entry[1]
+        recent_set[entry[1]] = true
         if #recent > 50 then
           recent_set[table.remove(recent, 1)] = nil
         end
-        lines[i] = sentences[idx] .. (i < state.linecount and " " or "")
+        S.sentence = S.sentence or entry -- the first one's level and topic
+        lines[i] = entry[1] .. (i < state.linecount and " " or "")
       end
       return lines
     end,
@@ -390,7 +411,17 @@ function M.build(utils, state)
   -- drawn from the 80 that hold the most of it; plain words without a focus
   local all_words = require "typr.constants.words"
   modes.drill = function()
-    local keys, slow = M.focus(state)
+    local focus_keys, slow = M.focus(state)
+    -- the words are lowercase letters: drill the letters among the weak keys
+    -- (a weak ? or T has no word to practise it)
+    local keys, seen = {}, {}
+    for _, k in ipairs(focus_keys) do
+      local l = k:lower()
+      if l:match "^%a$" and not seen[l] then
+        seen[l] = true
+        keys[#keys + 1] = l
+      end
+    end
     if #keys + #slow == 0 then
       return utils.words_to_lines()
     end
@@ -405,6 +436,9 @@ function M.build(utils, state)
       return a[2] > b[2]
     end)
     local pool = vim.list_slice(scored, 1, 80)
+    if #pool == 0 then
+      return utils.words_to_lines()
+    end
     local lines = {}
     for i = 1, state.linecount do
       local line

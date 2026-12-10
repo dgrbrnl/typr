@@ -23,6 +23,7 @@ M.time_up = false
 M.retry = nil -- lines to show again (r)
 M.pace_raised = nil -- new auto pace target reached in this test
 M.code_src = nil -- "file:line" of the code line on screen
+M.sentence = nil -- { text, level, topic } of the sentence on screen
 
 function M.state()
   return require "typr.state"

@@ -29,6 +29,21 @@ local function length_chip(line)
   end
 end
 
+-- The row between the header and the text: in sentences mode the level and
+-- grammar point of the sentence, and the level filter (g) when one is set.
+function M.topic()
+  local state = S.state()
+  local s = S.sentence
+  if state.config.mode ~= "phrases" or not s then
+    return { {} }
+  end
+  local line = { { "  " }, { s[2], "ExBlue" }, { " · " .. s[3], "CommentFg" } }
+  if vim.g.typr_level then
+    line[#line + 1] = { "   (" .. vim.g.typr_level .. " only)", "CommentFg" }
+  end
+  return { line }
+end
+
 function M.header()
   local state, pace = S.state(), require "typr.plus.pace"
   local c, line = state.config, {}

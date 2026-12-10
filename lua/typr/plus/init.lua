@@ -340,7 +340,7 @@ M.help_lines = {
   { "Words", "n  numbers    c  capitals    s  symbols" },
   { "Code", "f  language    >  indentation" },
   { "Help", "e  stop on error    t  pace caret on/off    T  auto / fixed pace" },
-  { "", "w  weak-key focus (sentences)" },
+  { "", "w  weak-key focus    g  level: all / B1 / B2 / C1  (sentences)" },
   { "Keys", "<Leader>zy zw zd zc zm  sentences / words / drill / code / menu" },
   { "", "<Leader>zT  30 s    <Leader>zW  warm-up    <Leader>zp  progress" },
 }
@@ -576,6 +576,21 @@ function M.keys(buf)
     vim.g.typr_weak_keys = not vim.g.typr_weak_keys
     header()
   end, "Weak-key focus (sentences)")
+  map("g", function()
+    local levels, cur = { "B1", "B2", "C1" }, vim.g.typr_level
+    local nxt = levels[1]
+    for i, l in ipairs(levels) do
+      if l == cur then
+        nxt = levels[i + 1]
+      end -- after C1: all
+    end
+    vim.g.typr_level = nxt
+    if state.config.mode == "phrases" then
+      M.next_test()
+    else
+      S.redraw "topic"
+    end
+  end, "Sentences: level all / B1 / B2 / C1")
   map("t", function()
     pace.toggle()
     repace()

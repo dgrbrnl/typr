@@ -15,7 +15,11 @@ return {
     name = "headerbtns",
   },
 
-  empty_line,
+  {
+    -- sentences: the level and grammar point of the sentence (else empty)
+    lines = plus_ui.topic,
+    name = "topic",
+  },
 
   {
     lines = ui.words,

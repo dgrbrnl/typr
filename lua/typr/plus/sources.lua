@@ -277,7 +277,7 @@ end
 function M.passage(state, n)
   local sentences, words = require "typr.constants.sentences", {}
   while #words < n * 16 do
-    for w in pick(sentences):gmatch "%S+" do
+    for w in pick(sentences)[1]:gmatch "%S+" do
       words[#words + 1] = w
     end
   end
