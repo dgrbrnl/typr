@@ -11,6 +11,7 @@ M.setup = function(opts)
   -- session draws the same words in the same order
   math.randomseed(os.time())
   state.config = vim.tbl_deep_extend("force", state.config, opts or {})
+  require("typr.plus").defaults()
   require("typr.stats.utils").restore_stats()
 end
 
@@ -24,6 +25,9 @@ M.open = function()
   if state.buf then
     return
   end
+
+  -- code, names and writing tests read the git repo Neovim is in
+  require("typr.plus.shared").code_root = vim.fs.root(vim.fn.getcwd(), ".git")
 
   require "typr.ui.hl"(0)
 
@@ -87,11 +91,6 @@ M.open = function()
 
   vim.bo[state.buf].filetype = "typr"
   vim.bo[state.buf].ma = true
-
-  -- after 'modifiable' is set: before it, startinsert fails with E21
-  if state.config.insert_on_start then
-    vim.api.nvim_command "startinsert"
-  end
   vim.wo[state.win].wrap = true
   vim.wo[state.win].sidescrolloff = 0
   vim.wo[state.win].virtualedit = "all"
@@ -137,6 +136,10 @@ M.open = function()
   pcall(function()
     require("cmp").setup.buffer { enabled = false }
   end)
+
+  -- stop on error, live line, pace caret, underline cursor, solid backdrop;
+  -- insert mode (insert_on_start) once the buffer is modifiable
+  require("typr.plus").attach(state.buf)
 
   if type(state.config.on_attach) == "function" then
     state.config.on_attach(state.buf)

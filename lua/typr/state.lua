@@ -3,7 +3,7 @@ local M = {
   xpad = 2,
   w = 80,
   h = 20,
-  linecount = 2,
+  linecount = 1,
   default_lines = {},
   ui_lines = {},
   lastchar = nil,
@@ -21,15 +21,15 @@ local M = {
 
   ----------------------- user config -----------------------
   config = {
-    mode = "words", -- words, phrases
+    mode = "phrases", -- phrases (sentences), words, drill, code, symbols, shell, names, numbers, passage, writing
     winlayout = "responsive",
     kblayout = "qwerty",
     wpm_goal = 130,
-    numbers = false,
+    numbers = true,
     symbols = false,
     random = false,
     phrases = nil, -- can be a table of strings
-    insert_on_start = false,
+    insert_on_start = true,
     stats_filepath = vim.fn.stdpath "data" .. "/typrstats",
     mappings = nil,
     -- or function(buf) end
@@ -64,6 +64,7 @@ M.reset_vars = function()
   }
 
   M.timer:stop()
+  require("typr.plus").on_reset(M)
 end
 
 M.reset_vars()

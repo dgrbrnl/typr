@@ -3,6 +3,8 @@ local state = require "typr.state"
 local words = require "typr.constants.words"
 local phrases = require "typr.constants.phrases"
 local volt = require "volt"
+-- the extensions' shared state (misses, timeline, timed totals)
+local function plus() return require "typr.plus.shared" end
 
 local symbols = {
   "!",
@@ -71,33 +73,36 @@ M.gen_word = function()
     word = word .. symbol
   end
 
+  -- capitals (c): about one word in four starts with a capital letter
+  local content = require "typr.plus.content"
+  if vim.g.typr_capitals and word:match "^%l" and math.random() < content.capitals_share then
+    word = word:sub(1, 1):upper() .. word:sub(2)
+  end
+
   return word
 end
 
+-- words_per_test words (10) spread over the lines, a line wider than the
+-- window drawn again; a space after every line but the last.
 M.words_to_lines = function()
+  local per_test = require("typr.plus.content").words_per_test
+  local count = math.min(state.linecount, per_test)
   local lines = {}
-  local maxw = state.w_with_pad
-
   for i = 1, state.linecount do
-    local lineWords = {}
-    local lineLength = 0
-
-    while lineLength < maxw do
-      local word = M.gen_word()
-      if lineLength + #word + 1 > maxw then
+    local n = i <= count and math.floor(per_test / count) + (i <= per_test % count and 1 or 0) or 0
+    local line
+    for _ = 1, 100 do
+      local lineWords = {}
+      for _ = 1, n do
+        lineWords[#lineWords + 1] = M.gen_word()
+      end
+      line = table.concat(lineWords, " ")
+      if #line < state.w_with_pad then
         break
       end
-      table.insert(lineWords, word)
-      lineLength = lineLength + #word + 1 -- +1 for the space
     end
-
-    local str = table.concat(lineWords, " ")
-    if i < state.linecount then
-      str = str .. " "
-    end
-    table.insert(lines, str)
+    lines[i] = line .. (i < count and " " or "")
   end
-
   return lines
 end
 
@@ -129,10 +134,10 @@ M.phrases_to_lines = function()
   return vim.list_slice(lines, 1, state.linecount)
 end
 
-M.mode_funcs = {
-  words = M.words_to_lines,
-  phrases = M.phrases_to_lines,
-}
+-- every test type's lines (lua/typr/plus/content.lua)
+M.mode_funcs = setmetatable({}, {
+  __index = function(_, mode) return require("typr.plus.content").mode_func(mode) end,
+})
 
 M.gen_default_lines = function()
   state.default_lines = M.mode_funcs[state.config.mode]()
@@ -151,36 +156,30 @@ M.gen_default_lines = function()
   state.ui_lines = ui_lines
 end
 
+-- Typed against expected, per character (an accented letter is 2 bytes;
+-- comparing bytes could split it between colours).
 M.gen_lines_diff = function(line, userline)
+  local S = plus()
+  local exp, typ = S.chars(line), S.chars(userline)
   local result = {}
-  local userlinelen = #userline
-  local croppedline = line:sub(1, userlinelen)
-
-  for i = 1, #croppedline do
-    local char = line:sub(i, i)
-    local expected = userline:sub(i, i)
-
-    local status = char == expected and "Added" or "Removed"
-
-    local resultlen = #result
-
-    if expected ~= char and expected == " " then
-      expected = "x"
-    end
-
-    if resultlen > 0 and result[resultlen][2] == status then
-      result[resultlen][1] = result[resultlen][1] .. expected
+  for i = 1, math.min(#typ, #exp) do
+    local status = typ[i] == exp[i] and "Added" or "Removed"
+    local shown = (status == "Removed" and typ[i] == " ") and "x" or typ[i]
+    local last = result[#result]
+    if last and last[2] == status then
+      last[1] = last[1] .. shown
     else
-      table.insert(result, { expected, status })
+      result[#result + 1] = { shown, status }
     end
   end
-
-  table.insert(result, { line:sub(#userline + 1), "commentfg" })
-
+  result[#result + 1] = { table.concat(exp, "", #typ + 1), "commentfg" }
   return result
 end
 
 M.count_correct_words = function()
+  if plus().final then
+    return -- a timed test brings its own totals
+  end
   local count = 0
   local unmatched_count = 0
   local curchar_count = 0
@@ -214,6 +213,9 @@ M.count_correct_words = function()
 end
 
 M.get_accuracy = function()
+  if plus().final then
+    return -- a timed test brings its own totals
+  end
   local lines = state.ui_lines
   local mystr = ""
 
@@ -229,56 +231,35 @@ M.get_accuracy = function()
   local total_char_count = #table.concat(state.default_lines)
   local accuracy = (mystrlen / total_char_count) * 100
 
-  state.stats.accuracy = math.floor(accuracy)
+  -- refused keys (stop on error) and fixed typos count as misses
+  local attempts = total_char_count + plus().miss.total
+  state.stats.accuracy = math.floor(mystrlen / attempts * 100)
   state.stats.total_char_count = total_char_count
   state.stats.typed_char_count = mystrlen
 end
 
+-- Accuracy per expected letter, from every text of the test (a timed test
+-- has several), with refused keys and fixed typos as misses.
 M.char_accuracy = function()
-  local userlines = vim.tbl_map(function(line)
-    local userwords = vim.tbl_map(function(v)
-      return v[1]
-    end, line)
-
-    local userstrs = table.concat(userwords, "")
-
-    return vim.split(userstrs, "")
-  end, state.ui_lines)
-
-  local default_lines = vim.tbl_map(function(line)
-    return vim.split(line, "")
-  end, state.default_lines)
-
-  local wrongchars = {}
-  local wrongchars_count = 0
-  local totalchars_count = 0
-  local rightchars = {}
+  local S = plus()
+  local a, right, wrong = S.acc, S.acc.right, vim.deepcopy(S.acc.wrong)
+  for c, n in pairs(S.miss.by) do
+    wrong[c] = (wrong[c] or 0) + n
+  end
   local result = {}
-
-  for i, line in ipairs(default_lines) do
-    for j, char in ipairs(line) do
-      totalchars_count = totalchars_count + 1
-      if userlines[i][j] == char then
-        rightchars[char] = (rightchars[char] or 0) + 1
-      else
-        wrongchars[char] = (wrongchars[char] or 0) + 1
-        wrongchars_count = wrongchars_count + 1
-      end
-    end
+  for c in pairs(vim.tbl_extend("force", {}, right, wrong)) do
+    result[c] = math.floor((right[c] or 0) / ((right[c] or 0) + (wrong[c] or 0)) * 100)
   end
-
-  state.stats.char_stats = { all = totalchars_count, wrong = wrongchars_count }
-
-  for key, val in pairs(rightchars) do
-    local sum = (wrongchars[key] or 0) + val
-    result[key] = math.floor((val / sum) * 100)
-  end
-
+  state.stats.char_stats = { all = a.typed + S.miss.total, wrong = a.typed - a.correct + S.miss.total }
   state.stats.char_accuracy = result
 end
 
 M.char_times_calc = function()
-  local t = state.stats.char_times
+  -- the last byte typed is timed: half of an accented letter is not valid
+  -- UTF-8 (and would break the stats file), so those are dropped
+  local t = vim.tbl_filter(function(v)
+    return type(v[1]) == "string" and v[1]:byte() ~= nil and v[1]:byte() < 0x80
+  end, state.stats.char_times)
 
   local chars = {}
   local pressed = {}
@@ -297,7 +278,14 @@ M.char_times_calc = function()
   state.stats.char_times = chars
 end
 
+-- once per test: the first key (even one stop on error refuses) or the
+-- first landed letter; the pace caret and a timed test start with it
 M.start_timer = function()
+  if state.clock_started then
+    return
+  end
+  state.clock_started = true
+  require("typr.plus").on_clock_start(state)
   state.timer:start(
     0,
     1000,
@@ -323,6 +311,9 @@ M.set_emptylines = function()
 end
 
 M.on_finish = function()
+  if not require("typr.plus").before_finish(state) then
+    return -- a timed test with time left: the next sentence
+  end
   state.timer:stop()
   vim.cmd.stopinsert()
 
@@ -341,9 +332,17 @@ M.on_finish = function()
 
     require("typr.stats.utils").save()
   end)
+  require("typr.plus").after_finish(state)
 end
 
 M.handle_test_end = function()
+  -- every change of the typing rows: letter timestamps (ghost, pairs) and
+  -- typo positions
+  local S = plus()
+  if S.clock_t0 and not state.finished then
+    S.stamp(state)
+    S.note_typos(state)
+  end
   local pos = vim.api.nvim_win_get_cursor(state.win)
   local curline_endcol = #state.default_lines[pos[1] - state.words_row]
   local cur_col = pos[2] - 1

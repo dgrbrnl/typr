@@ -1,4 +1,5 @@
 local ui = require "typr.ui"
+local plus_ui = require "typr.plus.ui"
 
 local empty_line = {
   lines = function()
@@ -9,7 +10,8 @@ local empty_line = {
 
 return {
   {
-    lines = ui.headerbtns,
+    -- the settings of the test type on screen, with their keys
+    lines = plus_ui.header,
     name = "headerbtns",
   },
 
@@ -23,12 +25,14 @@ return {
   empty_line,
 
   {
-    lines = ui.stats,
+    -- live: time, WPM, misses; finished: the result, keyboard, notes
+    lines = plus_ui.stats,
     name = "stats",
   },
 
   {
-    lines = ui.mappings,
+    -- the keys that apply now, today's tests and the streak
+    lines = plus_ui.mappings,
     name = "mappings",
   },
 }

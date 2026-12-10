@@ -5,3 +5,21 @@ end, {})
 vim.api.nvim_create_user_command("TyprStats", function()
   require("typr.stats").open()
 end, {})
+
+-- :TyprTest {sentences|words|drill|code|symbols|shell|names|numbers|passage|writing|warmup} [seconds]
+vim.api.nvim_create_user_command("TyprTest", function(o)
+  require("typr.plus").start(o.fargs[1], tonumber(o.fargs[2]))
+end, {
+  nargs = "*",
+  complete = function(_, line)
+    if #vim.split(line, "%s+") > 2 then
+      return { "15", "30", "60" }
+    end
+    return vim.tbl_keys(require("typr.plus").test_types)
+  end,
+})
+
+-- per-mode stats, trend, pace targets, streak, weak keys, slow pairs
+vim.api.nvim_create_user_command("TyprProgress", function()
+  require("typr.plus.panel").open()
+end, {})

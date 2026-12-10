@@ -55,6 +55,11 @@ M.restore_stats = function()
   local decoded_ok, decoded = false, nil
   if ok then
     decoded_ok, decoded = pcall(vim.json.decode, stats)
+    if not decoded_ok and type(stats) == "string" then
+      -- written before the %q fix: Lua ate the escapes of a " or \ key
+      local fixed = stats:gsub('"""%s*:', '"\\"":'):gsub('"\\"%s*:', '"\\\\":')
+      decoded_ok, decoded = pcall(vim.json.decode, fixed)
+    end
   end
 
   if decoded_ok and type(decoded) == "table" then
@@ -148,6 +153,9 @@ M.save = function()
   state.stats.char_times = {}
 
   M.save_str_tofile(tmp)
+  -- the extensions' own record (per mode, ghost runs, pairs), auto pace, the
+  -- result notes
+  require("typr.plus").after_save(state)
 end
 
 M.init_volt = function()

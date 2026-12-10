@@ -31,6 +31,35 @@ The typr buffer has the filetype set to `typr`. Refer to your completion plugins
 how to disable it for that filetype which you can read using the buffer-scoped option
 `vim.bo.filetype`.
 
+# Extensions (this fork, branch `plus`)
+
+Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
+
+- **Test types**: sentences (one real 10-word sentence of common words, the
+  default), words (10 of the 1,000 most common), drill (words packed with your
+  weakest keys and slowest letter pairs), code (lines or blocks from the git
+  repo Neovim runs in; `f` language, `>` indentation), symbols, shell (your zsh
+  history, secrets filtered), names (identifiers from your code), numbers,
+  passage (4 lines), writing (sentences from your Markdown).
+  `:TyprTest {type} [seconds]`, or `m` in the window for a menu.
+- **Length**: one text, or 15 / 30 / 60 s timed (`l`).
+- **Stop on error** (`e`): a wrong key is refused and counted as a miss.
+- **Pace caret** (`t`, `T`): a tinted letter moving at a target WPM from your
+  first key; auto pace = the mode's average + 5, raised after 3 accurate tests
+  at or above it. On a retried text (`r`) it replays your best run (ghost).
+- **Live line**: time, WPM, misses on every key. **Result**: WPM, accuracy,
+  speed per word, a keyboard of the misses, slowest pairs.
+- **Warm-up** (`W`), **daily goal and streak**, **`:TyprProgress`** (per-mode
+  stats, 3-week trend, weakest keys, slowest pairs, all-time misses).
+- `?` in the test window lists every key.
+
+Switches are globals: `typr_pace_wpm` ("auto", a number, 0), `typr_stop_on_error`,
+`typr_capitals`, `typr_weak_keys`, `typr_duration`, `typr_daily_goal`,
+`typr_pace_min_accuracy`, `typr_code_dirs`, `typr_code_lang`, `typr_code_indent`,
+`typr_warmup`, `typr_ghost`. Stats per mode: `stdpath("data")/typr_plus.json`.
+
+Word list: Monkeytype english_1k. Sentences: Tatoeba (CC BY 2.0 FR).
+
 # Mappings
 
 Whatever buttons you see, the mapping starts from their first letter i.e
