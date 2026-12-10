@@ -1,0 +1,904 @@
+-- typr with the extensions (lua/typr/plus/): tests/run.sh, CI.
+-- Stats files go to a temp directory; real ones are never touched.
+local lib = dofile(vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":h") .. "/lib.lua")
+
+lib.run(function()
+  local errors = {}
+  local notify = vim.notify
+  vim.notify = function(msg, level, ...)
+    if level == vim.log.levels.ERROR then
+      errors[#errors + 1] = msg
+    end
+    return notify(msg, level, ...)
+  end
+
+  local guicursor_before = vim.o.guicursor
+  -- the auto-pace file and a fixed pace for the timing checks; the real
+  -- typr_pace.json is never touched
+  vim.g.typr_plus_file = lib.TMP .. "/typr_plus.json"
+  vim.fn.delete(vim.g.typr_plus_file)
+  vim.g.typr_pace_wpm = 90
+  require("typr").setup { stats_filepath = lib.TMP .. "/typrstats" }
+  local ok, err = pcall(vim.cmd, "Typr")
+  lib.check(":Typr runs", ok, err)
+  vim.wait(300)
+
+  local state = require "typr.state"
+  local buf, win = state.buf, state.win
+  -- finished tests save stats: keep the real history file out of it
+  state.config.stats_filepath = lib.TMP .. "/typrstats"
+  lib.check("test window is current", win ~= nil and vim.api.nvim_get_current_win() == win)
+  -- (startinsert from a Lua call only takes effect back in the main loop, so
+  -- a headless probe can't see insert mode; the live check covers it)
+  lib.check(
+    "insert_on_start (the fork starts insert mode after the buffer is modifiable)",
+    state.config.insert_on_start == true
+  )
+  lib.check("filetype typr", vim.bo[buf].filetype == "typr")
+  lib.check("completion off", vim.b[buf].completion == false)
+  lib.check("spell off", vim.wo[win].spell == false)
+
+  -- the window: header with this setup's settings, footer keys, solid backdrop
+  local function ui_text()
+    local out = {}
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, state.ns, 0, -1, { details = true })) do
+      local vt = m[4].virt_text
+      if vt then
+        out[#out + 1] = table.concat(vim.tbl_map(function(c)
+          return c[1]
+        end, vt))
+      end
+    end
+    return table.concat(out, "\n")
+  end
+  local ui = ui_text()
+  lib.check(
+    "header: sentence mode and its toggles",
+    ui:find("Sentences", 1, true)
+      and ui:find("Stop", 1, true)
+      and ui:find("Weak keys", 1, true)
+      and ui:find("Pace 90", 1, true) ~= nil,
+    ui
+  )
+  lib.check("typr's own buttons gone", not ui:find("Random", 1, true) and not ui:find("Lines", 1, true), ui)
+  lib.check(
+    "footer: current keys and today's count",
+    ui:find(" new ", 1, true) and ui:find("retry", 1, true) and ui:find("today", 1, true) ~= nil,
+    ui
+  )
+  local backdrop = false
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if vim.wo[w].winhighlight:find("TyprBackdrop", 1, true) and vim.wo[w].winblend == 0 then
+      backdrop = true
+    end
+  end
+  lib.check("solid backdrop", backdrop)
+
+  -- default: a grammar sentence (B1-C1) with its level and topic shown
+  local sentences = require "typr.constants.sentences"
+  local known = {}
+  for _, e in ipairs(sentences) do
+    known[e[1]] = e
+  end
+  local sentence = state.default_lines[1] or ""
+  lib.check("sentence mode by default", state.config.mode == "phrases" and #state.default_lines == 1, state.config.mode)
+  lib.check("a grammar sentence from the list", known[sentence] ~= nil, sentence)
+  lib.check(
+    "every sentence: B1/B2/C1, a topic, fits the line",
+    vim.tbl_isempty(vim.tbl_filter(function(e)
+      return not (e[2]:match "^[BC][12]$" and #e[3] > 0 and #e[1] < 76 and e[1]:match "^%u.*[%.%?!]$")
+    end, sentences)),
+    #sentences
+  )
+  local entry = require("typr.plus.shared").sentence
+  lib.check(
+    "topic row: level · grammar point",
+    entry and ui_text():find(entry[2] .. " · " .. entry[3], 1, true) ~= nil,
+    ui_text()
+  )
+  local utils = require "typr.utils"
+  local weak_was = vim.g.typr_weak_keys
+  vim.g.typr_weak_keys = false -- plain randomness here; weak focus is checked below
+  local seen, distinct, window, close_repeat = {}, 0, {}, 0
+  for _ = 1, 200 do
+    local l = utils.mode_funcs.phrases()[1]
+    if not seen[l] then
+      distinct = distinct + 1
+    end
+    seen[l] = true
+    for _, w in ipairs(window) do
+      if w == l then
+        close_repeat = close_repeat + 1
+      end
+    end
+    table.insert(window, l)
+    if #window > 50 then
+      table.remove(window, 1)
+    end
+  end
+  lib.check(
+    "random, no repeat within 50",
+    distinct > 140 and close_repeat == 0,
+    distinct .. " distinct, " .. close_repeat
+  )
+  vim.g.typr_weak_keys = weak_was
+
+  -- g: a level filter
+  vim.api.nvim_feedkeys("g", "tx", false)
+  vim.wait(100)
+  local b1 = true
+  for _ = 1, 30 do
+    local l = utils.mode_funcs.phrases()[1]
+    if known[l][2] ~= "B1" then
+      b1 = false
+    end
+  end
+  lib.check("g: B1 only", vim.g.typr_level == "B1" and b1 and ui_text():find("(B1 only)", 1, true) ~= nil, ui_text())
+  for _ = 1, 3 do
+    vim.api.nvim_feedkeys("g", "tx", false)
+  end
+  vim.wait(100)
+  lib.check("g: B2, C1, then all", vim.g.typr_level == nil)
+
+  local function sp_code_src()
+    return require("typr.plus.shared").code_src
+  end
+  -- p cycles sentences → words → code → sentences; numbers stay on
+  vim.api.nvim_feedkeys("p", "tx", false)
+  vim.wait(100)
+  lib.check("p: words, numbers on", state.config.mode == "words" and state.config.numbers == true)
+  vim.api.nvim_feedkeys("p", "tx", false)
+  vim.wait(100)
+  lib.check("p: drill", state.config.mode == "drill" and ui_text():find("Drill", 1, true) ~= nil, ui_text())
+  vim.api.nvim_feedkeys("p", "tx", false)
+  vim.wait(200)
+  lib.check("p: code", state.config.mode == "code" and ui_text():find("Code", 1, true) ~= nil, ui_text())
+  local code = state.default_lines[1] or ""
+  lib.check("code: from a file of this repo", sp_code_src() ~= nil, tostring(sp_code_src()))
+  lib.check(
+    "code: one trimmed line, not a comment, fits",
+    #code >= 20 and #code < state.w_with_pad and not code:match "^%-%-" and not code:match "^%s",
+    code
+  )
+  -- one key at a time: each new test starts in insert mode
+  vim.api.nvim_feedkeys("p", "tx", false)
+  vim.api.nvim_feedkeys("p", "tx", false)
+  vim.wait(200)
+  lib.check("p: back to words via sentences", state.config.mode == "words" and state.config.numbers == true)
+
+  local function utils_lines()
+    return require("typr.utils").words_to_lines()
+  end
+  -- length: 10 words per test, whatever the line count
+  local function word_total()
+    local t = 0
+    for _, l in ipairs(state.default_lines) do
+      for _ in l:gmatch "%S+" do
+        t = t + 1
+      end
+    end
+    return t
+  end
+  lib.check("10 words per test", word_total() == 10, vim.inspect(state.default_lines))
+  lib.check(
+    "on one line, inside the window",
+    #state.default_lines == 1 and #state.default_lines[1] < state.w_with_pad,
+    vim.inspect(state.default_lines)
+  )
+  local too_wide = 0
+  state.config.symbols = true -- longest words: symbols on, 300 draws
+  for _ = 1, 300 do
+    if #utils_lines()[1] >= state.w_with_pad then
+      too_wide = too_wide + 1
+    end
+  end
+  state.config.symbols = false
+  lib.check("never wider than the window (symbols on)", too_wide == 0, too_wide)
+  vim.api.nvim_feedkeys("3", "tx", false)
+  vim.wait(100)
+  lib.check("10 words with 3 lines", word_total() == 10 and #state.default_lines == 3, vim.inspect(state.default_lines))
+  vim.api.nvim_feedkeys("6", "tx", false)
+  vim.wait(100)
+  lib.check("10 words with 6 lines", word_total() == 10, vim.inspect(state.default_lines))
+  vim.api.nvim_feedkeys("3", "tx", false)
+  vim.wait(100)
+
+  local common = {}
+  for _, w in ipairs(require "typr.constants.words") do
+    common[w:lower()] = true
+  end
+  -- words: the 1,000 most common, ~1 in 4 capitalised, ~1 in 4 numbers
+  lib.check("word list is the 1k common list", #require "typr.constants.words" == 1000 and common.the and common.would)
+  local n, caps, nums, unknown = 2000, 0, 0, {}
+  for _ = 1, n do
+    local w = utils.gen_word()
+    if w:match "^%d+$" then
+      nums = nums + 1
+    else
+      if w:match "^%u" and w ~= "I" then
+        caps = caps + 1
+      end
+      if not common[w:lower()] then
+        unknown[#unknown + 1] = w
+      end
+    end
+  end
+  lib.check("every word is from the list", #unknown == 0, table.concat(unknown, " "))
+  lib.check("about a quarter capitalised", caps > n * 0.1 and caps < n * 0.3, caps .. "/" .. n)
+  lib.check("numbers mixed in", nums > n * 0.15 and nums < n * 0.35, nums .. "/" .. n)
+  vim.api.nvim_feedkeys("c", "tx", false) -- (headless: already in normal mode; <Esc> would close typr)
+  lib.check("c turns capitals off", vim.g.typr_capitals == false)
+  caps = 0
+  for _ = 1, 500 do
+    if utils.gen_word():match "^%u" then
+      caps = caps + 1
+    end
+  end
+  lib.check("no capitals when off (except I)", caps < 15, caps)
+  vim.api.nvim_feedkeys("c", "tx", false)
+  vim.api.nvim_buf_set_lines(buf, state.words_row, state.words_row + 1, false, { "  " })
+
+  local target = state.default_lines[1] or ""
+  local word = target:match "^(%S+)" or "a"
+  local row = state.words_row + 1
+  local function typed_text()
+    return vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1]:sub(state.xpad + 1)
+  end
+
+  -- stop on error (default on): a wrong key is refused, the right one goes in
+  lib.check("stop on error on by default", vim.g.typr_stop_on_error == true)
+  -- wrong first key on a fresh (empty) row, then a wrong key mid-word
+  vim.api.nvim_feedkeys("i#" .. word:sub(1, 1) .. "#" .. word:sub(2, 2), "tx", false)
+  vim.wait(150)
+  lib.check("wrong key refused, cursor waits", typed_text() == word:sub(1, 2), vim.inspect(typed_text()))
+  vim.api.nvim_feedkeys(vim.keycode "<C-r>", "tx", false) -- new words, empty row
+  vim.wait(150)
+  vim.api.nvim_buf_set_lines(buf, row - 1, row, false, { "  " })
+  vim.api.nvim_feedkeys("e", "tx", false)
+  lib.check("e turns it off", vim.g.typr_stop_on_error == false)
+  target = state.default_lines[1] or ""
+  word = target:match "^(%S+)" or "a"
+
+  -- then (off) the first word right, one wrong letter and a "("
+  -- typr's own `i` puts the cursor on the typing row; "x" ends with <Esc>
+  vim.api.nvim_feedkeys("i" .. word .. "X(", "tx", false)
+  vim.wait(200)
+
+  local typed = typed_text()
+  lib.check("buffer holds exactly what was typed", typed == word .. "X(", vim.inspect(typed))
+  local first = state.ui_lines[1] and state.ui_lines[1][1]
+  lib.check("first letter scored Added", first and first[2] == "Added", vim.inspect(first))
+  local hl_bad = false
+  for _, chunk in ipairs(state.ui_lines[1] or {}) do
+    if chunk[2] == "Removed" then
+      hl_bad = true
+    end
+  end
+  lib.check("wrong letter scored Removed", hl_bad)
+  lib.check("no completion menu", vim.fn.pumvisible() == 0)
+
+  -- <CR> mid-test: a new sentence, typed text cleared, insert again
+  vim.api.nvim_feedkeys("p", "tx", false) -- back to sentences
+  vim.wait(100)
+  local before = state.default_lines[1]
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+  vim.wait(100)
+  lib.check("<CR> mid-test: new sentence", state.default_lines[1] ~= before and typed_text() == "", typed_text())
+
+  require("typr.api").set_linecount(1) -- (the 3/6/9 checks above left 3 lines)
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+  vim.wait(100)
+  -- pace caret: waits on the first letter, starts on the first key (even a
+  -- refused one), 90 WPM = 7.5 chars/s; one softly tinted letter, no text
+  local pace_ns = vim.api.nvim_create_namespace "typr_pace"
+  local function pace_marks()
+    local out = { n = 0 }
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, pace_ns, 0, -1, { details = true })) do
+      local vt = m[4].virt_text or {}
+      out.n = out.n + 1
+      out.text = table.concat(vim.tbl_map(function(c)
+        return c[1]
+      end, vt))
+      out.group = vt[1] and vt[1][2]
+      out.caret = (m[4].virt_text_win_col or 0) - state.xpad
+      out.row = m[2]
+    end
+    return out
+  end
+  local function caret()
+    return pace_marks().caret
+  end
+  local function just_the_caret(pm)
+    return pm.n == 1 and #pm.text == 1 and pm.row == state.words_row and pm.group:match "^TyprPace" ~= nil
+  end
+  lib.check("pace fixed at 90 for these checks", vim.g.typr_pace_wpm == 90)
+  vim.g.typr_stop_on_error = true
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false) -- fresh test
+  vim.wait(600)
+  local pm = pace_marks()
+  lib.check("caret waits on the first letter", pm.caret == 0, pm.caret)
+  lib.check("waiting: one letter, no other text", just_the_caret(pm), vim.inspect(pm))
+  lib.check("caret letter is the text's own", pm.text == state.default_lines[1]:sub(1, 1), pm.text)
+  local tint = vim.api.nvim_get_hl(0, { name = "TyprPaceUntyped" })
+  local normal_bg = vim.api.nvim_get_hl(0, { name = "Normal", link = false }).bg
+  local warn = vim.api.nvim_get_hl(0, { name = "DiagnosticWarn", link = false }).fg
+  lib.check(
+    "soft tint: not bold, bg between Normal and yellow",
+    not tint.bold and tint.bg ~= nil and tint.bg ~= warn and tint.bg ~= normal_bg
+  )
+  local first_letter = state.default_lines[1]:sub(1, 1)
+  vim.api.nvim_feedkeys("i" .. (first_letter == "#" and "%" or "#"), "tx", false) -- refused, still starts
+  local t0 = vim.uv.hrtime()
+  vim.wait(800)
+  pm = pace_marks()
+  local expect = math.floor((vim.uv.hrtime() - t0) / 1e6 / (60000 / 450))
+  lib.check(
+    "a refused first key starts it, 90 WPM",
+    math.abs((pm.caret or -9) - expect) <= 2,
+    (pm.caret or "nil") .. " vs " .. expect
+  )
+  lib.check("typr's clock started too", state.clock_started == true)
+  lib.check("behind: one letter, no counter", just_the_caret(pm), vim.inspect(pm))
+  vim.api.nvim_feedkeys("i" .. state.default_lines[1]:sub(1, (pm.caret or 0) + 12), "tx", false)
+  vim.wait(60)
+  pm = pace_marks()
+  lib.check("ahead: one letter, no counter", just_the_caret(pm), vim.inspect(pm))
+  lib.check("a typed letter under the caret shows as typed", pm.group == "TyprPaceRight", pm.group)
+  vim.api.nvim_feedkeys("t", "tx", false)
+  vim.wait(100)
+  lib.check("t turns the caret off", caret() == nil and vim.g.typr_pace_wpm == 0)
+  vim.api.nvim_feedkeys("t", "tx", false)
+  vim.wait(60)
+  lib.check("t turns it back on, waiting", vim.g.typr_pace_wpm == 90 and caret() == 0)
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+  vim.wait(300)
+  lib.check("next test: caret waits on the first letter", caret() == 0 and not state.clock_started, caret())
+  lib.check("underline cursor in typr", vim.o.guicursor:match "i%-ci%-ve:hor20%-CursorInsert$" ~= nil, vim.o.guicursor)
+
+  -- stop on error on, two refused keys, then the whole sentence: finished,
+  -- and the misses are in the result
+  vim.g.typr_stop_on_error = true
+  local s1 = state.default_lines[1]
+  local wrong = s1:sub(1, 1) == "#" and "%" or "#"
+  vim.api.nvim_feedkeys("i" .. wrong .. s1:sub(1, 3) .. wrong .. s1:sub(4), "tx", false)
+  vim.wait(400)
+  lib.check("test finished", state.finished == true, typed_text())
+  vim.wait(100)
+  local done_ui = ui_text()
+  lib.check(
+    "result leads with WPM, shows avg and best",
+    done_ui:find("WPM", 1, true) and done_ui:find("avg", 1, true) and done_ui:find("best", 1, true) ~= nil,
+    done_ui
+  )
+  lib.check("footer after a test: next", done_ui:find(" next ", 1, true) ~= nil, done_ui)
+  lib.check("missed letters under the result", done_ui:find("missed", 1, true) ~= nil, done_ui)
+  lib.check("keyboard rows under the result", done_ui:find("q w e r t y u i o p", 1, true) ~= nil, done_ui)
+  lib.check("a pasted-speed result is not recorded", done_ui:find("not recorded", 1, true) ~= nil, done_ui)
+
+  lib.check("caret cleared at the end", caret() == nil, caret())
+  local st = state.stats
+  local expect_acc = math.floor(#s1 / (#s1 + 2) * 100)
+  lib.check("accuracy counts refused keys", st.accuracy == expect_acc, st.accuracy .. " vs " .. expect_acc)
+  lib.check("char stats count refused keys", st.char_stats.wrong == 2, vim.inspect(st.char_stats))
+  local c1, c4 = s1:sub(1, 1), s1:sub(4, 4)
+  lib.check(
+    "missed letter below 100%",
+    (st.char_accuracy[c1] or 100) < 100 and (st.char_accuracy[c4] or 100) < 100,
+    vim.inspect { c1, c4, st.char_accuracy[c1], st.char_accuracy[c4] }
+  )
+  lib.check("saved to the stats file", vim.uv.fs_stat(state.config.stats_filepath) ~= nil)
+
+  -- i after a finished test starts the next one
+  local done_line = state.default_lines[1]
+  vim.api.nvim_feedkeys("i", "tx", false)
+  vim.wait(200)
+  lib.check(
+    "i after finish: new test",
+    not state.finished and state.default_lines[1] ~= done_line and typed_text() == "",
+    vim.inspect {
+      finished = state.finished,
+      same = state.default_lines[1] == done_line,
+      typed = typed_text(),
+      mode = vim.api.nvim_get_mode().mode,
+      buf = vim.api.nvim_get_current_buf() == buf,
+      done = done_line,
+    }
+  )
+
+  -- weak-key focus: sentences lean on the weakest keys
+  local utils2 = require "typr.utils"
+  -- how many of ch a drawn sentence holds, on average over 300 draws
+  local function share(ch)
+    local hits = 0
+    for _ = 1, 300 do
+      hits = hits + select(2, utils2.mode_funcs.phrases()[1]:gsub(vim.pesc(ch), ""))
+    end
+    return hits / 300
+  end
+  local saved_acc = state.data.char_accuracy
+  state.data.char_accuracy = { k = 40 }
+  local with = share "k"
+  vim.g.typr_weak_keys = false
+  local without = share "k"
+  vim.g.typr_weak_keys = true
+  state.data.char_accuracy = saved_acc
+  lib.check("weak keys picked more often", with > without * 1.3, ("%.2f vs %.2f a sentence"):format(with, without))
+
+  -- r: the same text again
+  local finished_text = state.default_lines[1]
+  vim.api.nvim_feedkeys("r", "tx", false)
+  vim.wait(150)
+  lib.check(
+    "r retries the same text",
+    state.default_lines[1] == finished_text and not state.finished,
+    state.default_lines[1]
+  )
+
+  -- the live line follows each key (not only typr's 1 s tick)
+  vim.api.nvim_feedkeys("i" .. finished_text:sub(1, 1), "tx", false)
+  vim.wait(50)
+  lib.check("live line right after the first key", ui_text():find("wpm", 1, true) ~= nil, ui_text())
+
+  -- timed test: a 2 s test rolls over to new sentences, then scores all
+  vim.g.typr_duration = 2
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+  vim.wait(100)
+  lib.check("header shows the length", ui_text():find("2s", 1, true) ~= nil)
+  local first_sentence = state.default_lines[1]
+  vim.api.nvim_feedkeys("i" .. first_sentence, "tx", false)
+  vim.wait(150)
+  local sp = require "typr.plus.shared"
+  lib.check(
+    "timed: next sentence after the first",
+    not state.finished and state.default_lines[1] ~= first_sentence and sp.acc.chars_done == #first_sentence,
+    vim.inspect { state.finished, sp.acc.chars_done }
+  )
+  vim.api.nvim_feedkeys("i" .. state.default_lines[1]:sub(1, 5), "tx", false)
+  vim.wait(2300)
+  lib.check("timed: finished at the time limit", state.finished and state.secs == 2, state.secs)
+  -- the WPM counts every right letter of every sentence in the 2 s
+  local acc = require("typr.plus.shared").acc
+  lib.check(
+    "timed: WPM over everything typed",
+    acc.correct >= #first_sentence and state.stats.wpm == math.floor(acc.correct / 5 / (2 / 60)),
+    state.stats.wpm .. " wpm, " .. acc.correct .. " right"
+  )
+  vim.g.typr_duration = 0
+  vim.api.nvim_feedkeys("l", "tx", false)
+  vim.wait(100)
+  lib.check("l: one text → 15 s", vim.g.typr_duration == 15 and ui_text():find("15s", 1, true) ~= nil)
+  for _ = 1, 3 do
+    vim.api.nvim_feedkeys("l", "tx", false)
+  end
+  vim.wait(100)
+  lib.check("l cycles back to one text", vim.g.typr_duration == 0)
+
+  -- auto pace: average + 5 (multiple of 5), up 5 after 3 tests at or above
+  local progress = require "typr.plus.progress"
+  local pk = "probe-mode"
+  vim.g.typr_pace_wpm = "auto"
+  local avg = ((state.data or {}).wpm or {}).avg or 0
+  local start_target = avg > 0 and math.ceil((avg + 5) / 5) * 5 or 40
+  lib.check(
+    "auto pace starts at average + 5",
+    progress.target(pk) == start_target,
+    progress.target(pk) .. " vs " .. start_target
+  )
+  progress.record(pk, start_target)
+  progress.record(pk, start_target - 1)
+  progress.record(pk, start_target)
+  progress.record(pk, start_target + 3)
+  lib.check("a slower test resets the run", progress.target(pk) == start_target)
+  lib.check(
+    "3 in a row raise it by 5",
+    progress.record(pk, start_target) == start_target + 5 and progress.target(pk) == start_target + 5
+  )
+  vim.api.nvim_feedkeys("T", "tx", false)
+  lib.check("T: fixed 90", vim.g.typr_pace_wpm == 90)
+  vim.api.nvim_feedkeys("T", "tx", false)
+  vim.wait(60)
+  lib.check("T: auto again, shown with ↑", vim.g.typr_pace_wpm == "auto" and ui_text():find("↑", 1, true) ~= nil)
+
+  -- daily goal and streak from typr's activity log
+  local saved_activity = state.data.activity
+  state.data.activity = { [os.date "%d%m%Y"] = 2, [os.date("%d%m%Y", os.time() - 86400)] = 1 }
+  local today, streak = progress.daily()
+  lib.check("today and a 2-day streak", today == 2 and streak == 2, today .. " / " .. streak)
+  state.data.activity = saved_activity
+
+  -- per-mode record, letter pairs, ghost (synthetic runs: real headless
+  -- typing is instant and rightly not recorded)
+  local stats = require "typr.plus.stats"
+  local ui_mod = require "typr.plus.ui"
+  vim.g.typr_duration = 0
+  state.config.mode = "phrases"
+  require("typr.plus").next_test()
+  vim.wait(100)
+  local text = table.concat(state.default_lines)
+  local times = {}
+  for i = 1, #text do
+    times[i] = i * 120
+  end
+  stats.record("phrases", { wpm = 50, accuracy = 98, secs = 10, text = text, timeline = times })
+  lib.check("per-mode average and best", ui_mod.avg_best {} == "avg 50 · best 50", ui_mod.avg_best {})
+  lib.check("ghost run stored for the text", stats.run("phrases", text) ~= nil)
+  vim.g.typr_pace_wpm = 90
+  sp.redraw "headerbtns"
+  lib.check("header: Ghost 50 on this text", ui_text():find("Ghost 50", 1, true) ~= nil, ui_text())
+  local fl = text:sub(1, 1)
+  vim.api.nvim_feedkeys("i" .. (fl == "#" and "%" or "#"), "tx", false) -- refused: starts the clock
+  local g0 = vim.uv.hrtime()
+  vim.wait(700)
+  local ghost_at = math.floor((vim.uv.hrtime() - g0) / 1e6 / 120)
+  lib.check(
+    "the caret replays the ghost (120 ms a letter)",
+    math.abs((caret() or -9) - ghost_at) <= 1,
+    (caret() or "nil") .. " vs " .. ghost_at
+  )
+  for _ = 1, 6 do
+    local tt, tx = {}, "the cat sat on the mat"
+    local t = 0
+    for i = 1, #tx do
+      t = t + ((tx:sub(i - 1, i):lower() == "th") and 400 or 100)
+      tt[i] = t
+    end
+    stats.record("probe-pairs", { wpm = 40, accuracy = 100, secs = 5, text = tx, timeline = tt })
+  end
+  local slow = stats.slow_pairs(3)
+  lib.check("slowest pair: th", slow[1] and slow[1][1] == "th", vim.inspect(slow))
+  lib.check("over 300 wpm is not recorded", stats.record("probe-x", { wpm = 400, accuracy = 100, secs = 1 }) == false)
+
+  -- drill: words packed with the weakest keys
+  local keys_store = stats.load().keys
+  keys_store.k, keys_store.z = { right = 5, wrong = 10 }, { right = 2, wrong = 8 }
+  state.config.mode = "drill"
+  require("typr.plus").next_test()
+  vim.wait(100)
+  local content_mod = require "typr.plus.content"
+  local fkeys, fslow = content_mod.focus(state)
+  local drill, hits, kz = state.default_lines[1], 0, 0
+  for w in drill:gmatch "%S+" do
+    if content_mod.score(w, fkeys, fslow) > 0 then
+      hits = hits + 1
+    end
+    if w:find "[kz]" then
+      kz = kz + 1
+    end
+  end
+  lib.check("drill: every word holds a weak key or slow pair", hits == 10, drill)
+  lib.check("drill: header names the keys", ui_text():find("z k", 1, true) ~= nil, ui_text())
+
+  -- code: f picks a language, > keeps indentation
+  state.config.mode = "code"
+  require("typr.plus").next_test()
+  vim.wait(150)
+  local langs = require("typr.plus.content").code_langs()
+  vim.api.nvim_feedkeys("f", "tx", false)
+  vim.wait(150)
+  lib.check(
+    "f: code from one language",
+    vim.g.typr_code_lang == langs[1] and (sp.code_src or ""):match("%." .. langs[1] .. ":%d+$") ~= nil,
+    tostring(sp.code_src)
+  )
+  vim.api.nvim_feedkeys(">", "tx", false)
+  lib.check("> keeps indentation", vim.g.typr_code_indent == true)
+  local indented = false
+  for _ = 1, 30 do
+    if (require("typr.plus.content").code_line(state) or ""):match "^ +%S" then
+      indented = true
+    end
+  end
+  lib.check("indented lines come through", indented)
+  vim.g.typr_code_lang, vim.g.typr_code_indent = nil, false
+
+  -- the result is 2 rows taller (keyboard), and back to size for the next
+  state.config.mode = "phrases"
+  require("typr.plus").next_test()
+  vim.wait(100)
+  local h0 = vim.api.nvim_win_get_height(win)
+  vim.api.nvim_feedkeys("i" .. state.default_lines[1], "tx", false)
+  vim.wait(300)
+  lib.check(
+    "result window 4 rows taller",
+    vim.api.nvim_win_get_height(win) == h0 + 4,
+    vim.api.nvim_win_get_height(win) .. " vs " .. h0
+  )
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+  vim.wait(150)
+  lib.check("next test: back to size", vim.api.nvim_win_get_height(win) == h0, vim.api.nvim_win_get_height(win))
+
+  -- warm-up: steps, summary, settings restored
+  vim.g.typr_warmup = { { mode = "phrases" }, { mode = "words" } }
+  vim.api.nvim_feedkeys("W", "tx", false)
+  vim.wait(100)
+  lib.check("W: warm-up 1/2", sp.routine ~= nil and ui_text():find("warm-up 1/2", 1, true) ~= nil, ui_text())
+  vim.api.nvim_feedkeys("i" .. state.default_lines[1], "tx", false)
+  vim.wait(300)
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+  vim.wait(150)
+  lib.check(
+    "step 2: words",
+    state.config.mode == "words" and ui_text():find("warm-up 2/2", 1, true) ~= nil,
+    vim.inspect { state.config.mode, sp.routine and sp.routine.i, state.finished, ui_text():match "warm%-up %d/%d" }
+  )
+  vim.api.nvim_feedkeys("i" .. state.default_lines[1], "tx", false)
+  vim.wait(300)
+  lib.check("summary after the last step", ui_text():find("warm-up done", 1, true) ~= nil, ui_text())
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+  vim.wait(150)
+  lib.check("warm-up over: settings back", sp.routine == nil and state.config.mode == "phrases")
+  vim.g.typr_warmup = nil
+
+  -- the pace only goes up on accurate tests
+  local gk = "probe-accuracy"
+  local gt = progress.target(gk)
+  for _ = 1, 3 do
+    progress.record(gk, gt + 10, 90)
+  end
+  lib.check("fast but sloppy: pace stays", progress.target(gk) == gt, progress.target(gk))
+  local up
+  for _ = 1, 3 do
+    up = progress.record(gk, gt + 10, 97)
+  end
+  lib.check("fast and accurate: pace up", up == gt + 5, tostring(up))
+
+  -- speed word by word
+  sp.timeline = {}
+  local wtext = table.concat(state.default_lines)
+  for i = 1, #wtext do
+    sp.timeline[i] = i * 100
+  end
+  local speeds, nwords = sp.word_speeds(state), select(2, wtext:gsub("%S+", ""))
+  -- (a one-letter first word has no measured time: the clock starts on it)
+  local one_letter_first = wtext:match "^%S%s" ~= nil
+  lib.check("a speed per word", #speeds == nwords - (one_letter_first and 1 or 0), #speeds .. " vs " .. nwords)
+  sp.timeline = {}
+
+  -- stop on error off: a typo fixed with Backspace still counts
+  vim.g.typr_stop_on_error = false
+  state.config.mode = "phrases"
+  require("typr.plus").next_test()
+  vim.wait(100)
+  local fixed = state.default_lines[1]
+  local typo = fixed:sub(2, 2) == "x" and "z" or "x"
+  vim.api.nvim_feedkeys("i" .. fixed:sub(1, 1) .. typo .. vim.keycode "<BS>" .. fixed:sub(2), "tx", false)
+  vim.wait(400)
+  lib.check(
+    "corrected typo counted",
+    state.finished and state.stats.char_stats.wrong == 1 and state.stats.accuracy < 100,
+    vim.inspect { state.finished, state.stats.char_stats, state.stats.accuracy }
+  )
+  vim.g.typr_stop_on_error = true
+
+  -- code blocks: 3 consecutive lines of one file, and 1 back to one line
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+  vim.wait(100)
+  state.config.mode = "code"
+  require("typr.api").set_linecount(3)
+  require("typr.plus").next_test()
+  vim.wait(150)
+  local src = sp.code_src or ""
+  local file, lnum = src:match "^(.-):(%d+)$"
+  local same = false
+  if file then
+    -- (several files can share the name: any of them)
+    for _, path in
+      ipairs(
+        vim.list_extend(
+          vim.fs.find(file, { path = vim.fn.getcwd(), type = "file", limit = math.huge }),
+          (vim.fs.find(file, { path = vim.fn.stdpath "config", type = "file", limit = math.huge }))
+        )
+      )
+    do
+      local src_lines = vim.fn.readfile(path)
+      local second = (src_lines[tonumber(lnum) + 1] or ""):gsub("^%s+", ""):gsub("%s%s+", " ")
+      if vim.trim(state.default_lines[2] or "") == vim.trim(second) then
+        same = true
+      end
+    end
+  end
+  lib.check("code: 3 consecutive lines", #state.default_lines == 3 and same, vim.inspect { src, state.default_lines })
+  vim.api.nvim_feedkeys("1", "tx", false)
+  vim.wait(100)
+  lib.check("1: back to one line", state.linecount == 1)
+  state.config.mode = "phrases"
+  require("typr.plus").next_test()
+  vim.wait(100)
+
+  -- :TyprTest switches the open window to a test type
+  vim.cmd "TyprTest code"
+  vim.wait(150)
+  lib.check(":TyprTest code", state.config.mode == "code" and vim.g.typr_duration == 0)
+  vim.cmd "TyprTest sentences 30"
+  vim.wait(150)
+  lib.check(
+    ":TyprTest sentences 30",
+    state.config.mode == "phrases" and vim.g.typr_duration == 30 and ui_text():find("30s", 1, true) ~= nil
+  )
+  vim.cmd "TyprTest warmup"
+  vim.wait(150)
+  lib.check(":TyprTest warmup", sp.routine ~= nil and ui_text():find("warm-up 1/5", 1, true) ~= nil, ui_text())
+  vim.cmd "TyprTest words"
+  vim.wait(150)
+  lib.check("another type ends the warm-up", sp.routine == nil and state.config.mode == "words")
+  local warned = false
+  local n2 = vim.notify
+  vim.notify = function(msg, level)
+    if level == vim.log.levels.WARN and msg:find("TyprTest", 1, true) then
+      warned = true
+    end
+  end
+  vim.cmd "TyprTest bogus"
+  vim.notify = n2
+  lib.check("unknown type: warning, nothing changes", warned and state.config.mode == "words")
+  vim.cmd "TyprTest sentences"
+  vim.wait(150)
+
+  -- typr's stats file: keys with " \ ' survive a write and a read; an old
+  -- broken file is repaired
+  local su = require "typr.stats.utils"
+  local real_path = state.config.stats_filepath
+  state.config.stats_filepath = lib.TMP .. "/typrstats-escape"
+  local saved_data = state.data
+  su.save_str_tofile { char_times = { ['"'] = 1, ["\\"] = 2, ["'"] = 3, a = 4 }, times = 1 }
+  su.restore_stats()
+  lib.check(
+    "stats file: \" \\ ' keys round-trip",
+    state.data.char_times
+      and state.data.char_times['"'] == 1
+      and state.data.char_times["\\"] == 2
+      and state.data.char_times["'"] == 3,
+    vim.inspect(state.data)
+  )
+  local broken = 'return string.dump(function()return\'{"char_times":{""":1,"a":2},"times":5}\'end, true)'
+  local fh = io.open(state.config.stats_filepath, "wb")
+  fh:write(loadstring(broken)())
+  fh:close()
+  su.restore_stats()
+  lib.check(
+    "stats file: typr's old broken write repaired",
+    state.data.times == 5 and state.data.char_times['"'] == 1,
+    vim.inspect(state.data)
+  )
+  state.config.stats_filepath, state.data = real_path, saved_data
+
+  -- accented text: colours per character, no half letters in key timings
+  local tu = require "typr.utils"
+  local chunks = tu.gen_lines_diff("café sí", "cafe")
+  lib.check(
+    "diff per character (é is one letter)",
+    chunks[1][1] == "caf"
+      and chunks[1][2] == "Added"
+      and chunks[2][1] == "e"
+      and chunks[2][2] == "Removed"
+      and chunks[3][1] == " sí",
+    vim.inspect(chunks)
+  )
+  state.stats.char_times = { { "\169", 10 }, { "a", 20 } }
+  tu.char_times_calc()
+  lib.check(
+    "half-letter timings dropped",
+    state.stats.char_times["\169"] == nil and state.stats.char_times.a == 20,
+    vim.inspect(state.stats.char_times)
+  )
+
+  -- the new types: each gives text that fits
+  local sources = require "typr.plus.sources"
+  for _, kind in ipairs { "symbols", "names", "numbers" } do
+    local l = sources[kind](state)
+    lib.check(kind .. ": a line that fits", l and #l > 0 and vim.api.nvim_strwidth(l) < state.w_with_pad, tostring(l))
+  end
+  local w = sources.writing(state)
+  lib.check("writing: a sentence from Markdown", w and w:match "^%u" and w:match "[%.!?]$", tostring(w))
+  local pl = sources.passage(state, 4)
+  lib.check("passage: 4 lines", #pl == 4 and pl[1]:sub(-1) == " " and pl[4]:sub(-1) ~= " ", vim.inspect(pl))
+  lib.check(
+    "shell: every line passes the secret filter",
+    vim.tbl_isempty(vim.tbl_filter(sources.is_secret, sources.shell_lines()))
+  )
+  for _, bad_cmd in ipairs {
+    "curl -H 'Authorization: Bearer abc'",
+    "export GITHUB_TOKEN=x",
+    "mysql -uroot -psecretpass db",
+    "git clone https://x:ghp_aaaaaaaaaaaaaaaaaaaaaaaa@github.com/a/b",
+    "aws configure set aws_secret_access_key AKIAABCDEFGH12345678",
+    "mail someone@example.com",
+    "echo 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b",
+  } do
+    lib.check("secret filtered: " .. bad_cmd:sub(1, 20), sources.is_secret(bad_cmd))
+  end
+  lib.check("ordinary command kept", not sources.is_secret "git log --oneline -20")
+
+  -- :TyprTest passage → 4 lines, back to 1 for sentences; m / <Leader>zm pick
+  vim.cmd "TyprTest passage"
+  vim.wait(150)
+  lib.check(":TyprTest passage: 4 lines", state.linecount == 4 and #state.default_lines == 4, state.linecount)
+  vim.cmd "TyprTest sentences"
+  vim.wait(150)
+  lib.check("back to 1 line", state.linecount == 1 and #state.default_lines == 1)
+  local select = vim.ui.select
+  vim.ui.select = function(items, _, cb)
+    for _, it in ipairs(items) do
+      if it.name == "numbers" then
+        return cb(it)
+      end
+    end
+  end
+  vim.api.nvim_feedkeys("m", "tx", false)
+  vim.wait(150)
+  vim.ui.select = select
+  lib.check(
+    "m: picks a type (numbers)",
+    state.config.mode == "numbers" and state.default_lines[1]:find "%d" ~= nil,
+    state.default_lines[1]
+  )
+  lib.check("header shows the type", ui_text():find("Numbers", 1, true) ~= nil)
+
+  -- the spanish type is gone
+  lib.check("no spanish type", require("typr.plus").test_types.spanish == nil)
+
+  -- ? lists every key; any key closes it
+  vim.api.nvim_feedkeys("?", "tx", false)
+  vim.wait(100)
+  local hbuf = vim.api.nvim_get_current_buf()
+  local htext = table.concat(vim.api.nvim_buf_get_lines(hbuf, 0, -1, false), "\n")
+  lib.check(
+    "? shows the keys",
+    vim.bo[hbuf].filetype == "typrhelp" and htext:find("stop on error", 1, true) ~= nil,
+    htext
+  )
+  vim.api.nvim_feedkeys("x", "tx", false)
+  vim.wait(150)
+  lib.check("any key closes the help", vim.bo[vim.api.nvim_get_current_buf()].filetype == "typr")
+
+  -- the progress panel
+  vim.cmd "TyprProgress"
+  vim.wait(100)
+  local pbuf = vim.api.nvim_get_current_buf()
+  local ptext = table.concat(vim.api.nvim_buf_get_lines(pbuf, 0, -1, false), "\n")
+  lib.check(
+    "progress panel: modes, pairs, keyboard",
+    vim.bo[pbuf].filetype == "typrprogress"
+      and ptext:find("Last 3 weeks", 1, true)
+      and ptext:find("→", 1, true)
+      and ptext:find("Sentences", 1, true)
+      and ptext:find("th ", 1, true)
+      and ptext:find("q w e r t", 1, true) ~= nil,
+    ptext
+  )
+  vim.api.nvim_feedkeys("q", "x", false)
+  vim.wait(100)
+  lib.check("q closes the panel", vim.bo[vim.api.nvim_get_current_buf()].filetype == "typr")
+
+  vim.api.nvim_feedkeys("q", "x", false)
+  vim.wait(200)
+  lib.check("guicursor restored after close", vim.o.guicursor == guicursor_before, vim.o.guicursor)
+  lib.check("q closes the test", not vim.api.nvim_win_is_valid(win))
+  lib.check("state reset after close", state.buf == nil)
+
+  ok, err = pcall(vim.cmd, "TyprStats")
+  lib.check(":TyprStats runs", ok, err)
+  vim.wait(300)
+  local sbuf = vim.api.nvim_get_current_buf()
+  lib.check("stats buffer", vim.bo[sbuf].filetype == "typrstats", vim.bo[sbuf].filetype)
+  local exred = vim.api.nvim_get_hl(0, { name = "ExRed" })
+  lib.check("volt colours built from the scheme", exred.fg ~= nil, vim.inspect(exred))
+  vim.api.nvim_feedkeys("q", "x", false)
+  vim.wait(200)
+  lib.check("q closes the stats", vim.bo[vim.api.nvim_get_current_buf()].filetype ~= "typrstats")
+
+  -- a key opens typr straight into a test type
+  vim.cmd "TyprTest drill"
+  vim.wait(300)
+  lib.check(
+    ":TyprTest drill opens typr in drill mode",
+    state.buf and vim.api.nvim_buf_is_valid(state.buf) and state.config.mode == "drill",
+    state.config.mode
+  )
+  vim.cmd "stopinsert"
+  vim.api.nvim_feedkeys("q", "x", false)
+  vim.wait(150)
+
+  lib.check("no errors", #errors == 0, table.concat(errors, " | "))
+  vim.notify = notify
+end)
