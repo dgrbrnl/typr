@@ -930,6 +930,14 @@ function M.attach(buf)
   underline()
   vim.api.nvim_create_autocmd("BufEnter", { buffer = buf, callback = underline })
   vim.api.nvim_create_autocmd({ "BufLeave", "BufWipeout", "BufUnload" }, { buffer = buf, callback = restore })
+  -- the replay player (mpv, kept running while typr is open) goes with it
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    buffer = buf,
+    once = true,
+    callback = function()
+      require("typr.plus.speak").player_quit()
+    end,
+  })
 
   pace.highlights()
   ui.highlights()

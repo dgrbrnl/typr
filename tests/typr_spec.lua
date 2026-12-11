@@ -1313,6 +1313,15 @@ lib.run(function()
     vim.g.typr_rnnoise_mix = 0.8
     lib.check("playback: RNNoise strength", has(sp_mod.playback_filter(), ":mix=0.80"))
     vim.g.typr_rnnoise_mix = nil
+    -- the player: mpv kept running when there is one; told to use afplay (or
+    -- no mpv), it says so and playback goes the old way
+    vim.g.typr_player = "afplay"
+    local up
+    sp_mod.player_start(function(ok)
+      up = ok
+    end)
+    lib.check("player: afplay when asked (no mpv started)", up == false and sp_mod.mpv.proc == nil)
+    vim.g.typr_player = nil
     -- fan tones: a 120 Hz hum with a 240 Hz harmonic is found, plain noise is not
     math.randomseed(7)
     local hum, noise = {}, {}
@@ -1412,6 +1421,10 @@ lib.run(function()
           hi,
         }
         lib.check("reader: 24-bit 48 kHz refused", sp_mod.read_pcm16(hi) == nil)
+        -- the replay's end is timed from the file's length (mpv says "done"
+        -- when it has read the file, not when it has been heard)
+        local dur = sp_mod.wav_duration(hi)
+        lib.check("wav length from its header", dur and math.abs(dur - 0.5) < 0.01, dur)
         local onset = sp_mod.speech_start(wav2)
         lib.check("speech start: after the click and the quiet, before the speech", onset > 1.0 and onset < 1.25, onset)
         lib.check(

@@ -69,7 +69,8 @@ Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
     +1.5 dB air over 10 kHz; `typr_air = false` when the interface adds air),
     de-esser, 3:1 compressor, gentle expander (`typr_gate`), two-pass
     loudness to -16 LUFS, limiter at -1.5 dBFS; the quiet before the first
-    word cut; to compare with the model voice (`a`), `V` plays it after
+    word cut; played by mpv kept running while typr is open (sound in
+    ~0.15 s every time; afplay, the fallback, took 0.7-1.2 s); to compare with the model voice (`a`), `V` plays it after
     every `S` by itself (`typr_replay_voice`)
     (`brew install whisper-cpp`, model `~/.local/share/whisper/ggml-base.en.bin`);
   - **write** (`:TyprTest write`): a grammar point and a subject; you write

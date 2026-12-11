@@ -258,6 +258,7 @@ function M.start(expected, on_done, on_phase)
   rec = { expected = expected, on_done = on_done, path = path }
   local r = rec
   -- stop by itself once you are done speaking (S still stops it any time)
+  M.player_start() -- (warm, for the replay)
   local levels, pending = {}, ""
   M.live_levels = levels
   M.rec_started = vim.uv.now()
@@ -547,14 +548,170 @@ local function loud_path(path)
   return (path:gsub("%.wav$", "")) .. ".loud.wav"
 end
 
-local play_gen = 0
-local function play(path, on_done)
-  if player then
-    pcall(player.kill, player, 15)
+-- The player: mpv kept running while typr is open, its audio output held
+-- open (it plays silence when idle), told what to play over a socket. It
+-- starts sound in ~0.15 s, the same every time; afplay opened the
+-- Scarlett's output anew for each replay and took 0.7-1.2 s, varying (the
+-- late starts), and the device settling as sound began (the breaks).
+-- Without mpv (vim.g.typr_player = "afplay" too) afplay / paplay / aplay
+-- / ffplay as before.
+local mpv = { sock = nil, proc = nil, pipe = nil, connecting = nil, queue = {}, pending = nil, timer = nil }
+M.mpv = mpv
+
+-- A wav file's length in seconds (from its header), or nil.
+function M.wav_duration(path)
+  local f = io.open(path, "rb")
+  if not f then
+    return nil
   end
-  play_gen = play_gen + 1
-  local mine = play_gen
-  local cmd = M.play_cmd(path)
+  local head = f:read(4096) or ""
+  local size = f:seek "end"
+  f:close()
+  local fmt = head:find("fmt ", 12, true)
+  local data = head:find("data", 12, true)
+  if not fmt or not data then
+    return nil
+  end
+  local function u32(at)
+    local a, b, c, d = head:byte(at, at + 3)
+    return a + b * 256 + c * 65536 + d * 16777216
+  end
+  local byte_rate = u32(fmt + 16)
+  if byte_rate == 0 then
+    return nil
+  end
+  local bytes = math.min(u32(data + 4), size - (data + 7))
+  return bytes / byte_rate
+end
+
+local function mpv_send(cmd)
+  if mpv.pipe and not mpv.pipe:is_closing() then
+    mpv.pipe:write(vim.json.encode { command = cmd } .. "\n")
+    return true
+  end
+  return false
+end
+
+local function mpv_events(data)
+  mpv.buf = (mpv.buf or "") .. data
+  for line in mpv.buf:gmatch "([^\n]*)\n" do
+    local ok, ev = pcall(vim.json.decode, line)
+    if ok and type(ev) == "table" and ev.event == "playback-restart" and mpv.pending then
+      -- sound has started: done when the file's length has played
+      local p = mpv.pending
+      mpv.pending = nil
+      if mpv.timer then
+        mpv.timer:stop()
+      end
+      mpv.timer = mpv.timer or vim.uv.new_timer()
+      mpv.timer:start(math.floor((p.secs or 3) * 1000) + 120, 0, function()
+        vim.schedule(function()
+          if p.gen == M.play_gen() then
+            p.on_done()
+          end
+        end)
+      end)
+    end
+  end
+  mpv.buf = mpv.buf:match "[^\n]*$"
+end
+
+-- Start mpv (once) and connect; cb(true) when it takes commands.
+function M.player_start(cb)
+  cb = cb or function() end
+  if mpv.pipe and not mpv.pipe:is_closing() then
+    return cb(true)
+  end
+  if mpv.connecting then
+    return table.insert(mpv.queue, cb)
+  end
+  if vim.g.typr_player == "afplay" or vim.fn.executable "mpv" == 0 then
+    return cb(false)
+  end
+  mpv.connecting = true
+  mpv.queue = { cb }
+  mpv.sock = vim.fn.tempname() .. ".mpv"
+  local ok, p = pcall(vim.system, {
+    "mpv",
+    "--idle=yes",
+    "--no-video",
+    "--no-terminal",
+    "--no-config",
+    "--audio-stream-silence=yes",
+    "--cache=no",
+    "--input-ipc-server=" .. mpv.sock,
+    "--volume=" .. tostring(vim.g.typr_player_volume or 100),
+  }, {}, function()
+    vim.schedule(function()
+      mpv.proc, mpv.pipe = nil, nil
+    end)
+  end)
+  mpv.proc = ok and p or nil
+  local tries = 0
+  local function settle(okc)
+    mpv.connecting = nil
+    local q = mpv.queue
+    mpv.queue = {}
+    for _, f in ipairs(q) do
+      f(okc)
+    end
+  end
+  local function try()
+    tries = tries + 1
+    if not mpv.proc then
+      return settle(false)
+    end
+    if not vim.uv.fs_stat(mpv.sock) then
+      return tries < 40 and vim.defer_fn(try, 50) or settle(false)
+    end
+    local pipe = vim.uv.new_pipe(false)
+    pipe:connect(mpv.sock, function(err)
+      vim.schedule(function()
+        if err then
+          pipe:close()
+          return tries < 40 and vim.defer_fn(try, 50) or settle(false)
+        end
+        mpv.pipe = pipe
+        pipe:read_start(function(_, data)
+          if data then
+            mpv_events(data)
+          end
+        end)
+        settle(true)
+      end)
+    end)
+  end
+  try()
+end
+
+function M.player_quit()
+  if mpv.pipe then
+    mpv_send { "quit" }
+    pcall(mpv.pipe.close, mpv.pipe)
+    mpv.pipe = nil
+  end
+  if mpv.proc then
+    pcall(mpv.proc.kill, mpv.proc, 15)
+    mpv.proc = nil
+  end
+  if mpv.sock then
+    os.remove(mpv.sock)
+  end
+end
+
+vim.api.nvim_create_autocmd("VimLeavePre", {
+  callback = function()
+    M.player_quit()
+  end,
+})
+
+local play_gen = 0
+function M.play_gen()
+  return play_gen
+end
+
+local function play_with(cmd_path, on_done, mine)
+  local cmd = M.play_cmd(cmd_path)
   if not cmd then
     return false
   end
@@ -571,9 +728,31 @@ local function play(path, on_done)
   return ok
 end
 
+local function play(path, on_done)
+  if player then
+    pcall(player.kill, player, 15)
+    player = nil
+  end
+  play_gen = play_gen + 1
+  local mine = play_gen
+  M.player_start(function(ready)
+    if mine ~= play_gen then
+      return
+    end
+    if ready and mpv_send { "loadfile", path, "replace" } then
+      mpv.pending = { gen = mine, secs = M.wav_duration(path), on_done = on_done or function() end }
+      return
+    end
+    play_with(path, on_done, mine) -- (no mpv: afplay)
+  end)
+  return true
+end
+
 -- Stop a playback (coach cancelled, a new test).
 function M.stop_playback()
   play_gen = play_gen + 1
+  mpv.pending = nil
+  mpv_send { "stop" }
   if player then
     pcall(player.kill, player, 15)
     player = nil
@@ -636,31 +815,26 @@ end
 
 function M.to16k(path, cb)
   local out16 = M.path16(path)
-  local ok = pcall(
-    vim.system,
-    {
-      "ffmpeg",
-      "-hide_banner",
-      "-loglevel",
-      "error",
-      "-i",
-      path,
-      "-ac",
-      "1",
-      "-ar",
-      "16000",
-      "-c:a",
-      "pcm_s16le",
-      "-y",
-      out16,
-    },
-    {},
-    function(out)
-      vim.schedule(function()
-        cb(out.code == 0 and vim.uv.fs_stat(out16) and out16 or path)
-      end)
-    end
-  )
+  local ok = pcall(vim.system, {
+    "ffmpeg",
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-i",
+    path,
+    "-ac",
+    "1",
+    "-ar",
+    "16000",
+    "-c:a",
+    "pcm_s16le",
+    "-y",
+    out16,
+  }, {}, function(out)
+    vim.schedule(function()
+      cb(out.code == 0 and vim.uv.fs_stat(out16) and out16 or path)
+    end)
+  end)
   if not ok then
     cb(path)
   end
