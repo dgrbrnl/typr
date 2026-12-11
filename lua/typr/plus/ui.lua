@@ -157,7 +157,7 @@ function M.header()
   set[#set + 1] = { "_pad_" }
   set[#set + 1] = { "? keys", "CommentFg" }
   rows[3] = require("volt.ui").hpad(set, W)
-  return rows
+  return M.typing() and M.fade(rows) or rows
 end
 
 -- (the row under the settings: left empty, the text comes next)
@@ -396,9 +396,161 @@ function M.notes(room)
   return out
 end
 
+-- Focus ----------------------------------------------------------------------
+
+-- Fade: while you type, everything but the text and the live line steps
+-- back (the header and the footer in a colour between the comments and the
+-- background); it comes back when the text is done.
+function M.highlights()
+  local fg, bg = S.hl("Comment", "fg"), S.hl("Normal", "bg")
+  vim.api.nvim_set_hl(0, "TyprFade", { fg = S.mix(fg, bg, 0.45) })
+  local accent = S.hl("Function", "fg") or S.hl("Title", "fg")
+  vim.api.nvim_set_hl(0, "TyprAction", { fg = S.hl("Normal", "fg"), bg = S.mix(accent, bg, 0.22), bold = true })
+  vim.api.nvim_set_hl(0, "TyprActionRec", {
+    fg = S.hl("Normal", "fg"),
+    bg = S.mix(S.hl("DiagnosticError", "fg") or accent, bg, 0.25),
+    bold = true,
+  })
+  vim.api.nvim_set_hl(0, "TyprActionOk", {
+    fg = S.hl("Normal", "fg"),
+    bg = S.mix(S.hl("DiagnosticOk", "fg") or accent, bg, 0.22),
+    bold = true,
+  })
+end
+
+function M.typing()
+  local state = S.state()
+  return S.clock_t0 ~= nil and not state.finished
+end
+
+-- The same rows in the fade colour.
+local function fade(rows)
+  local out = {}
+  for i, row in ipairs(rows) do
+    out[i] = {}
+    for j, ch in ipairs(row) do
+      out[i][j] = ch[1] == "_pad_" and ch or { ch[1], "TyprFade" }
+    end
+  end
+  return out
+end
+M.fade = fade
+
+-- Equalizer: the last levels while recording, as bars scaled between the
+-- room and your loudest so far (the voice band, every 0.1 s).
+local bars = { "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" }
+function M.meter(levels, n)
+  n = n or 24
+  levels = levels or {}
+  if #levels == 0 then
+    return string.rep("▁", n)
+  end
+  local lo, hi = math.huge, -math.huge
+  for _, l in ipairs(levels) do
+    lo, hi = math.min(lo, l), math.max(hi, l)
+  end
+  hi = math.max(hi, lo + 20)
+  local out = {}
+  for i = #levels - n + 1, #levels do
+    local l = levels[i]
+    if not l then
+      out[#out + 1] = "▁"
+    else
+      local k = math.floor((l - lo) / (hi - lo) * 7 + 1.5)
+      out[#out + 1] = bars[math.max(1, math.min(8, k))]
+    end
+  end
+  return table.concat(out)
+end
+
+-- The action box: what to do now, large, in the place of the result box
+-- while the coach (or S) is at work. { text chunks }, box highlight.
+function M.action()
+  local c, sp = S.coach, S.spoken
+  local speak = require "typr.plus.speak"
+  local stage = c and c.stage or (S.speaking == "recording" and "speak") or (S.speaking and "check") or nil
+  local missed = (sp and sp.missed) or {}
+  local function words(list, k)
+    return table.concat(vim.list_slice(list, 1, k), " · ")
+  end
+  if stage == "listen" then
+    return { { "  ♪  LISTEN" }, { "   the model reads the sentence" }, { "_pad_" }, { "⏎ skip  " } }, "TyprAction"
+  elseif stage == "again" then
+    return {
+      { "  ♪  LISTEN AGAIN, SLOWLY" },
+      { #missed > 0 and ("   " .. words(missed, 3)) or "" },
+      { "_pad_" },
+      { "⏎ skip  " },
+    },
+      "TyprAction"
+  elseif stage == "speak" then
+    return {
+      { "  ●  SAY IT NOW   " },
+      { M.meter(speak.live_levels, 22) },
+      { "_pad_" },
+      { "⏎ done  " },
+    },
+      "TyprActionRec"
+  elseif stage == "check" then
+    return { { "  …  CHECKING WHAT YOU SAID" }, { "_pad_" } }, "TyprAction"
+  elseif stage == "good" then
+    return { { ("  ✓  ALL %d WORDS RIGHT"):format(sp and sp.total or 0) }, { "   ♪ that's you" }, { "_pad_" } },
+      "TyprActionOk"
+  elseif stage == "done" then
+    return { { "  ✓  ALL RIGHT" }, { "   next sentence…" }, { "_pad_" } }, "TyprActionOk"
+  elseif stage == "stop" then
+    return {
+      { "  ↻  KEEP PRACTISING" },
+      { #missed > 0 and ("   " .. words(missed, 4)) or "" },
+      { "_pad_" },
+      { "⏎ next  S again  " },
+    },
+      "TyprAction"
+  elseif stage == "error" then
+    return { { "  !  " .. ((sp and sp.err) or "nothing heard") }, { "_pad_" }, { "S try again  " } }, "TyprAction"
+  end
+end
+
+-- The result while the coach works: the action box on top, then the steps,
+-- the detail (what was heard), and the test's numbers in one quiet line.
+function M.focus_rows()
+  local state = S.state()
+  local st, data = state.stats, state.data or {}
+  local inner = state.w - (state.xpad * 2) - 4
+  local voltui = require "volt.ui"
+  local chunks, hl = M.action()
+  for _, ch in ipairs(chunks) do
+    if ch[1] ~= "_pad_" then
+      ch[2] = hl
+    end
+  end
+  table.insert(chunks, 1, { "", hl })
+  local padded = voltui.hpad(chunks, inner + 4)
+  for _, ch in ipairs(padded) do
+    ch[2] = hl -- (the padding in the box colour too)
+  end
+  local band = { { string.rep(" ", inner + 4), hl } }
+  local lines = { band, padded, band }
+  local rows = S.coach and M.coach_rows(state.w_with_pad - 8) or M.notes(state.w_with_pad - 8)
+  -- (row 2 of the coach rows says the same as the box: keep the steps and the detail)
+  lines[4] = vim.list_extend({ { "  " } }, rows[1] or {})
+  lines[5] = vim.list_extend({ { "  " } }, rows[3] or {})
+  lines[6] = {
+    { "  " },
+    { ("%d wpm · %d%% · %ss"):format(st.wpm or 0, st.accuracy or 0, state.secs or 0), "CommentFg" },
+    { (S.result and S.result.steady) and (" · steady " .. S.result.steady .. "%") or "", "CommentFg" },
+    { "   " .. M.avg_best(data), "CommentFg" },
+  }
+  return lines
+end
+
 function M.stats()
   local state = S.state()
   local st = state.stats
+  -- the coach (or S) at work: the action in front, the numbers small
+  if state.finished and (S.coach or S.speaking) then
+    return M.focus_rows()
+  end
   if not state.finished then
     if not S.clock_t0 then
       return { {}, {} }
@@ -532,7 +684,8 @@ function M.mappings()
     right[#right] = nil
   end
   vim.list_extend(line, right)
-  return { require("volt.ui").hpad(line, state.w_with_pad) }
+  local rows = { require("volt.ui").hpad(line, state.w_with_pad) }
+  return M.typing() and M.fade(rows) or rows
 end
 
 -- typr's backdrop is 80% see-through and leaves the last two rows; make it

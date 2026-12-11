@@ -17,6 +17,8 @@ local M = {}
 local rec -- { proc, path, timer, expected, on_done }
 local player -- the playback process
 M.last_recording = nil -- the wav of your last S
+M.live_levels = {} -- the voice-band levels of the recording going on (the meter)
+M.on_level = nil -- called (scheduled) on each new level: the window redraws
 
 function M.model()
   return vim.g.typr_whisper_model or vim.fn.expand "~/.local/share/whisper/ggml-base.en.bin"
@@ -276,6 +278,7 @@ function M.start(expected, on_done, on_phase)
   local r = rec
   -- stop by itself once you are done speaking (S still stops it any time)
   local levels, pending = {}, ""
+  M.live_levels = levels
   local function on_stderr(_, data)
     if not data then
       return
@@ -285,6 +288,9 @@ function M.start(expected, on_done, on_phase)
       local v = tonumber(line:match "RMS_level=([%-%d%.]+)")
       if v then
         levels[#levels + 1] = math.max(v, -100)
+        if M.on_level then
+          vim.schedule(M.on_level)
+        end
       end
     end
     pending = pending:match "[^\n]*$"

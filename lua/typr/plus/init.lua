@@ -189,6 +189,9 @@ function M.on_clock_start(state)
   S.clock_t0 = vim.uv.hrtime()
   pace.go(state)
   timed_start(state)
+  -- typing: the header and footer fade (lua/typr/plus/ui.lua)
+  S.redraw "headerbtns"
+  S.redraw "mappings"
 end
 
 -- reset_vars(): a new test.
@@ -604,6 +607,24 @@ function M.toggle_coach()
   coach_redraw()
 end
 
+-- ⏎: the next step, whatever is going on — recording: done (stop now);
+-- the model reading for the coach: skip to your turn; else the next test.
+function M.enter()
+  local speak = require "typr.plus.speak"
+  if speak.recording() then
+    return speak.stop()
+  end
+  local c = S.coach
+  if c and (c.stage == "listen" or c.stage == "again") then
+    voice.stop()
+    return coach_speak(c.gen)
+  end
+  if c and (c.stage == "check" or c.stage == "good") then
+    return -- (a moment: whisper is writing, or your recording is playing)
+  end
+  M.next_test()
+end
+
 -- opts.topic: write on that grammar point first.
 function M.write(opts)
   require("typr.plus.compose").open(opts)
@@ -690,7 +711,8 @@ end
 
 -- ? in the test window: every key, grouped. Any key closes it.
 M.help_lines = {
-  { "Test", "⏎ / C-r  new text      r  retry this text     i  keep typing     q  quit" },
+  { "Test", "⏎  next step: new text · recording: done · listening: skip      q  quit" },
+  { "", "C-r  new text    r  retry this text    i  keep typing" },
   { "", "Esc  leave insert mode to use the keys below" },
   { "Type", "p  sentences/gaps/dictation/words/drill/code    m  every type (menu)" },
   { "", "D  daily plan (E after it: write one)    W  warm-up    l  15 / 30 / 60 s" },
@@ -879,6 +901,13 @@ function M.attach(buf)
   vim.api.nvim_create_autocmd({ "BufLeave", "BufWipeout", "BufUnload" }, { buffer = buf, callback = restore })
 
   pace.highlights()
+  ui.highlights()
+  -- the meter moves with each level while recording
+  require("typr.plus.speak").on_level = function()
+    if S.speaking == "recording" then
+      S.redraw "stats"
+    end
+  end
   ui.solid_backdrop(state)
   vim.schedule(function()
     pace.arm(state)
@@ -1053,7 +1082,7 @@ function M.keys(buf)
     end),
     "Code: indentation"
   )
-  map("<CR>", M.next_test, "Next test")
+  map("<CR>", M.enter, "Next test (recording: done; the model reading: skip)")
   map("<C-r>", M.next_test, "Next test")
   map("i", function()
     if state.finished then

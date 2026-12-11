@@ -99,7 +99,12 @@ Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
   first key; auto pace = the mode's average + 5, raised after 3 accurate tests
   at or above it. On a retried text (`r`) it replays your best run (ghost).
 - **Layout**: a title row (type, level, grammar point), the rule in full, a
-  quiet settings row; the result keyboard only when keys were missed.
+  quiet settings row; the result keyboard only when keys were missed. While
+  you type, the header and footer fade; while the coach works, a large
+  action box says what to do now (LISTEN, SAY IT NOW with a live level
+  meter, CHECKING, ALL RIGHT, KEEP PRACTISING) and the numbers shrink to one
+  line. `⏎` is always the next step: recording → done, the model reading →
+  skip, else the next test.
 - **Live line**: time, WPM, misses on every key. **Result**: WPM, accuracy,
   speed per word, steadiness (how even it was), a keyboard of the misses,
   slowest pairs.

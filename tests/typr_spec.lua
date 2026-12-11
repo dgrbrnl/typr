@@ -1354,12 +1354,61 @@ lib.run(function()
     lib.check("coach: no playback when wrong", played2 == 0)
     lib.check(
       "coach: says what to practise",
-      cui:find("kept to practise", 1, true) ~= nil and cui:find(first:lower(), 1, true) ~= nil,
+      cui:find("KEEP PRACTISING", 1, true) ~= nil and cui:find(first:lower(), 1, true) ~= nil,
       cui
     )
     lib.check("coach: stays on the sentence", state.default_lines[1] == cl and state.finished)
     vim.api.nvim_feedkeys("C", "tx", false)
     lib.check("C: coach off, its rows gone", vim.g.typr_coach == false and spx.coach == nil)
+    -- focus: the header and footer fade while typing, back after
+    local ui4 = require "typr.plus.ui"
+    vim.cmd "TyprTest sentences"
+    vim.wait(100)
+    local function header_hls()
+      local hls = {}
+      for _, row in ipairs(ui4.header()) do
+        for _, ch in ipairs(row) do
+          if ch[2] then
+            hls[ch[2]] = true
+          end
+        end
+      end
+      return hls
+    end
+    lib.check("not typing: the header in colour", not header_hls().TyprFade)
+    spx.clock_t0 = vim.uv.hrtime()
+    lib.check("typing: the header faded", header_hls().TyprFade and not header_hls().PmenuSel)
+    spx.clock_t0 = nil
+    -- the meter: bars from the levels, low for the room, high for the voice
+    local m = ui4.meter({ -70, -70, -40, -30, -70 }, 5)
+    lib.check("meter: room low, voice high", m:sub(1, 3) == "▁" and m:find("█", 1, true) ~= nil, m)
+    -- the action box while recording; ⏎ stops the recording
+    local cl4 = state.default_lines[1]
+    vim.api.nvim_feedkeys("i" .. cl4, "tx", false)
+    vim.wait(300)
+    local stopped = false
+    local speak4 = require "typr.plus.speak"
+    local rec_was, stop_was = speak4.recording, speak4.stop
+    spx.speaking = "recording"
+    speak4.live_levels = { -70, -60, -35, -30 }
+    speak4.recording = function()
+      return true
+    end
+    speak4.stop = function()
+      stopped = true
+    end
+    spx.redraw "stats"
+    local rui = ui_text()
+    lib.check(
+      "recording: SAY IT NOW with the meter",
+      rui:find("SAY IT NOW", 1, true) ~= nil and rui:find("█", 1, true) ~= nil,
+      rui
+    )
+    vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+    lib.check("⏎ while recording: stops it (no next test)", stopped and state.default_lines[1] == cl4)
+    speak4.recording, speak4.stop = rec_was, stop_was
+    spx.speaking = nil
+    spx.redraw "stats"
     vim.g.typr_say = function(text, slow)
       spoken[#spoken + 1] = { text = text, slow = slow }
     end
