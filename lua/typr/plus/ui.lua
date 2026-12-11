@@ -238,7 +238,7 @@ function M.notes()
       for i = 1, math.min(#sp.missed, 4) do
         out[2][#out[2] + 1] = { sp.missed[i] .. " ", "ExRed" }
       end
-      local room = S.state().w_with_pad - 30
+      local room = S.state().w_with_pad - 34 -- (beside the keyboard rows)
       local heard = sp.heard
       if vim.api.nvim_strwidth(heard) > room then
         heard = vim.fn.strcharpart(heard, 0, room - 1) .. "…"
