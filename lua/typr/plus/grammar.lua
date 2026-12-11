@@ -130,6 +130,26 @@ function M.gaps(text, topic)
   return set
 end
 
+-- Is typed also right where the gap holds expected (the grammar point's
+-- alternatives: might / could / may)?
+function M.also_right(topic, expected, typed)
+  local d = data()[topic]
+  expected, typed = expected:lower(), typed:lower()
+  if not d or not d.alternatives or expected == typed then
+    return false
+  end
+  for group in d.alternatives:gmatch "[^|]+" do
+    local set = {}
+    for w in group:gmatch "%S+" do
+      set[w] = true
+    end
+    if set[expected] and set[typed] then
+      return true
+    end
+  end
+  return false
+end
+
 -- The record ---------------------------------------------------------------
 
 local function today()

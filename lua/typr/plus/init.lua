@@ -22,8 +22,10 @@ M.warmup_steps = {
   { mode = "code" },
   { mode = "phrases", duration = 30 },
 }
--- D: the daily plan, about 5 minutes; "weak" = the grammar point to work on
--- (never tried, or the lowest score), chosen when the plan starts
+-- D: the daily plan, about 6 minutes; "weak" = the grammar point to work on
+-- (never tried, or the lowest score), chosen when the plan starts. After the
+-- weak point's sentence it asks you to say it (S); at the end E writes one
+-- sentence of your own on the same point.
 M.daily_steps = {
   { mode = "drill" },
   { mode = "phrases", topic = "weak" },
@@ -196,6 +198,7 @@ function M.on_reset(state)
   state.clock_started = false
   S.miss.total, S.miss.by, S.miss.at = 0, {}, {}
   S.revealed, S.done, S.missed_words, S.say_slow, S.last_wrong = false, {}, {}, nil, nil
+  S.overflow, S.accepted = {}, {}
   S.spoken = nil
   if S.speaking then
     require("typr.plus.speak").stop()
@@ -313,6 +316,7 @@ function M.after_save(state)
       end
       res.routine_done = { n = #r.results, wpm = math.floor(w / #r.results), acc = math.floor(a / #r.results) }
       res.routine_done.kind = r.kind
+      res.routine_done.topic = r.topic
       if r.kind == "daily" then
         grammar.plan_done()
       end
@@ -441,8 +445,15 @@ function M.speak()
   end)
 end
 
-function M.write()
-  require("typr.plus.compose").open()
+-- opts.topic: write on that grammar point first.
+function M.write(opts)
+  require("typr.plus.compose").open(opts)
+end
+
+-- E after the daily plan: write one sentence on its grammar point.
+function M.write_plan()
+  local done = S.result and S.result.routine_done
+  M.write { topic = done and done.topic or nil }
 end
 
 -- x: type the words missed in the test just done, 3 times each.
@@ -523,7 +534,7 @@ M.help_lines = {
   { "Test", "⏎ / C-r  new text      r  retry this text     i  keep typing     q  quit" },
   { "", "Esc  leave insert mode to use the keys below" },
   { "Type", "p  sentences/gaps/dictation/words/drill/code    m  every type (menu)" },
-  { "", "D  daily plan    W  warm-up    l  one text / 15 / 30 / 60 s    1 3 6 9  lines" },
+  { "", "D  daily plan (E after it: write one)    W  warm-up    l  15 / 30 / 60 s" },
   { "Learn", "a  hear it    A  slowly    S  say it (whisper checks)    v  voice on/off" },
   { "", "x  retype the words you missed    C-s  (typing) hear again, slower" },
   { "", "<Leader>ze / :TyprTest write  write your own sentence (LanguageTool)" },
@@ -819,6 +830,7 @@ function M.keys(buf)
   map("D", M.daily, "Daily plan (again: stop)")
   map("x", M.replay, "Retype the words you missed")
   map("S", M.speak, "Say the sentence (S again: stop)")
+  map("E", M.write_plan, "Write a sentence (after the daily plan: on its grammar point)")
   map("a", function()
     M.say()
   end, "Hear the text")

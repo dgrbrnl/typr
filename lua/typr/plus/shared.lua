@@ -29,6 +29,8 @@ M.mask = nil -- gaps / dictation: { style = "gap" | "dictation", at = set of hid
 M.revealed = false -- the test is over: hidden letters shown
 M.done = {} -- sentences typed to the end this test: { entry, wrong, gaps, gaps_ok }
 M.missed_words = {} -- words with a mistake this test, in order, each once
+M.overflow = {} -- gaps: letters typed past a gap word's end (dropped), by its last index
+M.accepted = {} -- gaps: { expected, typed } answers that are also right
 M.force_topic = nil -- the daily plan: sentences of this grammar point only
 M.review_hit = false -- the sentence on screen came back for review
 M.spoken = nil -- S after a test: { heard, right, total, missed } or { err }
@@ -395,6 +397,8 @@ function M.align(state, idx, key)
   end
   if idx > 1 and in_word(idx - 1) and key ~= " " then
     M.typo[idx - 1] = exp[idx - 1]
+    -- (kept: a longer word may still be a right one, could for may)
+    M.overflow[idx - 1] = (M.overflow[idx - 1] or "") .. key
     return ""
   end
   return nil
@@ -422,11 +426,55 @@ end
 local sentence_modes =
   { phrases = true, gaps = true, dictation = true, collocations = true, passage = true, writing = true, replay = true }
 
+-- Gaps: a hidden word answered with another right word (might for could)
+-- is right: its positions leave `wrong`, and it is listed in M.accepted.
+function M.accept_alternatives(_, wrong, exp, typ)
+  local m = M.mask
+  if not m or m.style ~= "gap" or not M.sentences then
+    return
+  end
+  local grammar = require "typr.plus.grammar"
+  local i = 1
+  while i <= #exp do
+    if m.at[i] then
+      local s = i
+      while m.at[i] do
+        i = i + 1
+      end
+      local e = i - 1
+      local bad = false
+      for k = s, e do
+        bad = bad or wrong[k]
+      end
+      if bad then
+        local typed = table.concat(typ, "", s, math.min(e, #typ)):gsub("~", "") .. (M.overflow[e] or "")
+        local expected = table.concat(exp, "", s, e)
+        local topic
+        for _, sn in ipairs(M.sentences) do
+          if s >= sn.from and e <= sn.to then
+            topic = sn.entry[3]
+          end
+        end
+        if topic and grammar.also_right(topic, expected, typed) then
+          for k = s, e do
+            wrong[k] = nil
+            M.typo[k] = nil -- (not a miss either)
+          end
+          M.accepted[#M.accepted + 1] = { expected, typed }
+        end
+      end
+    else
+      i = i + 1
+    end
+  end
+end
+
 -- The text on screen is done (finished, or a timed test rolls over): its
 -- missed words, and each sentence typed to the end for the grammar record.
 -- Before settle_typos (which forgets the typo positions).
 function M.text_done(state)
   local wrong, exp, typ = M.wrong_positions(state)
+  M.accept_alternatives(state, wrong, exp, typ)
   M.last_wrong = wrong
   local mode = state.config.mode
   local prose = sentence_modes[mode]

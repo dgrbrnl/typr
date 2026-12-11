@@ -252,6 +252,12 @@ function M.notes()
     local ok_, all = res.gaps[1], res.gaps[2]
     out[2] = ok_ == all and { { "every gap right ✓", "ExGreen" } }
       or { { "gaps ", "CommentFg" }, { ("%d/%d"):format(ok_, all), "ExYellow" }, { " letters right", "CommentFg" } }
+    -- another right word for a gap: say it was right, and what the sentence had
+    for i, a in ipairs(S.accepted) do
+      if i <= 2 then
+        out[2][#out[2] + 1] = { ("  %s ✓ (or %s)"):format(a[2], a[1]), "ExGreen" }
+      end
+    end
   elseif mode == "dictation" then
     out[2] = #S.missed_words == 0 and { { "heard every word ✓", "ExGreen" } } or { { "misheard ", "CommentFg" } }
     for i = 1, math.min(#S.missed_words, 4) do
@@ -267,8 +273,16 @@ function M.notes()
   local third = {}
   if res.routine_done then
     local r = res.routine_done
-    local what = r.kind == "daily" and "daily plan done" or "warm-up done"
-    third = { { ("%s · %d tests · %d wpm · %d%%"):format(what, r.n, r.wpm, r.acc), "ExGreen" } }
+    if r.kind == "daily" then
+      -- the last skill of the day: writing
+      third = {
+        { ("plan done · %d wpm · %d%%"):format(r.wpm, r.acc), "ExGreen" },
+        { "  now write one: ", "CommentFg" },
+        { "E", "ExBlue" },
+      }
+    else
+      third = { { ("warm-up done · %d tests · %d wpm · %d%%"):format(r.n, r.wpm, r.acc), "ExGreen" } }
+    end
   elseif res.ghost_beaten then
     third = { { "new best on this text", "ExGreen" } }
   elseif res.raised then
@@ -284,6 +298,9 @@ function M.notes()
   elseif S.state().stats.accuracy and S.state().stats.accuracy < 95 and not ({ gaps = 1, dictation = 1, collocations = 1 })[mode] then
     -- speed only grows on accurate typing
     third = { { "accuracy first: ", "ExYellow" }, { "slow down until 95%+", "CommentFg" } }
+  elseif S.routine and S.routine.kind == "daily" and S.force_topic and mode == "phrases" then
+    -- in the plan: speaking is a step, not a hint
+    third = { { "plan: say it now with ", "ExBlue" }, { "S", "ExBlue" }, { ", then ⏎", "CommentFg" } }
   elseif topic_modes[mode] and mode ~= "passage" then
     third = { { "now say it aloud: ", "ExBlue" }, { "S", "ExBlue" }, { " checks you · a hear", "CommentFg" } }
   end

@@ -1,6 +1,8 @@
 -- Per grammar point of lua/typr/constants/sentences.lua:
 --   note  the rule in one line, shown with the sentence (sentences mode) or
 --         after it (gaps, dictation)
+--   alternatives  groups of words that are all right in a gap ("might could
+--         may | can't couldn't"): typing one for another counts as right
 --   gaps  the words the gaps mode blanks out, space-separated (lowercase,
 --         as written; the first 3 found in a sentence). "*ing": any word
 --         with that ending.
@@ -34,30 +36,37 @@ return {
   },
   ["first conditional"] = {
     note = "if + present, will + verb: a real possibility",
+    alternatives = "will can may might | won't can't",
     gaps = "if will won't unless i'll we'll you'll it'll they'll she'll he'll when as",
   },
   ["second conditional"] = {
     note = "if + past, would + verb: unreal now or unlikely",
+    alternatives = "would could might",
     gaps = "if would wouldn't were could might i'd we'd you'd they'd she'd he'd had didn't",
   },
   ["third conditional"] = {
     note = "if + had done, would have done: the unreal past",
+    alternatives = "would could might | wouldn't couldn't",
     gaps = "if had hadn't would wouldn't have could might i'd we'd you'd they'd she'd he'd",
   },
   ["mixed conditionals"] = {
     note = "if + had done, would + verb now (past → present)",
+    alternatives = "would could might",
     gaps = "if had hadn't would wouldn't were wasn't weren't be have i'd we'd you'd they'd she'd he'd",
   },
   ["conditionals without if"] = {
     note = "Had I… / Should you… / Were it…: if, inverted",
+    alternatives = "provided providing",
     gaps = "had should were otherwise provided providing supposing suppose but without assuming given it not",
   },
   ["unless and provided that"] = {
     note = "unless = if not · provided (that) = only if",
+    alternatives = "provided providing",
     gaps = "unless provided providing long condition case as only even supposing assuming",
   },
   ["wishes and regrets"] = {
     note = "wish + past (now) · wish + had done (the past)",
+    alternatives = "would could",
     gaps = "wish wished only had hadn't would could were rather regret regrets time high",
   },
   ["reported speech"] = {
@@ -82,14 +91,17 @@ return {
   },
   ["modals of deduction"] = {
     note = "must (sure) · might / could (maybe) · can't (sure not)",
+    alternatives = "might could may | can't couldn't",
     gaps = "must might can't could may couldn't mustn't have be",
   },
   ["modals of obligation and advice"] = {
     note = "must / have to (necessary) · should (advice)",
+    alternatives = "mustn't can't",
     gaps = "must mustn't have has had should shouldn't ought needn't need don't doesn't didn't better supposed required allowed permitted",
   },
   ["advanced modals"] = {
     note = "should have done (regret) · needn't have done",
+    alternatives = "might could may",
     gaps = "should shouldn't needn't could couldn't might would wouldn't ought must have been may will can insist be",
   },
   ["gerunds and infinitives"] = {
@@ -98,6 +110,7 @@ return {
   },
   ["defining relative clauses"] = {
     note = "who / which / that + clause: which one (no commas)",
+    alternatives = "that which | who that",
     gaps = "who which that whose where when whom why",
   },
   ["non-defining relative clauses"] = {
@@ -110,6 +123,7 @@ return {
   },
   ["comparatives and superlatives"] = {
     note = "-er / more … than · the -est / most · as … as",
+    alternatives = "further farther",
     gaps = "more most less least than as better best worse worst further farther fewer *est *er",
   },
   ["so, such, too, enough"] = {
@@ -118,18 +132,22 @@ return {
   },
   ["linking words"] = {
     note = "because, so, although, however: join two ideas",
+    alternatives = "although though | however nevertheless nonetheless | because since as | so therefore | while whereas",
     gaps = "although though however despite because so therefore while whereas even since but also unless order addition instead result otherwise as case first then hand",
   },
   ["contrast and concession"] = {
     note = "although + clause · despite / in spite of + noun or -ing",
+    alternatives = "although though | however nevertheless nonetheless | while whereas | despite notwithstanding",
     gaps = "although though despite however whereas while even much nevertheless nonetheless regardless albeit spite yet still whatever however no matter as may",
   },
   ["discourse markers"] = {
     note = "However, / Moreover, / As a result,: guide the reader",
+    alternatives = "moreover furthermore besides | however nevertheless nonetheless | therefore consequently thus hence | admittedly granted",
     gaps = "however moreover furthermore therefore consequently nevertheless meanwhile besides indeed otherwise instead thus hence overall actually anyway admittedly firstly finally result contrary addition words short fact other hand whole said speaking all turns far concerned being case token same",
   },
   ["emphasis and hedging"] = {
     note = "do + verb (emphasis) · seem / tend / may (softer)",
+    alternatives = "seem appear | seems appears | seemed appeared | perhaps possibly maybe | may might could | likely probably",
     gaps = "do does did seem seems seemed appear appears appeared tend tends likely unlikely arguably perhaps may might somewhat fairly quite rather apparently certainly indeed really possibly probably slightly suggest suggests could argued extent would say anything",
   },
   ["inversion"] = {

@@ -1113,7 +1113,22 @@ lib.run(function()
   vim.wait(100)
   vim.api.nvim_feedkeys("i" .. state.default_lines[1], "tx", false)
   vim.wait(300)
-  lib.check("daily plan done", ui_text():find("daily plan done", 1, true) ~= nil, ui_text())
+  lib.check(
+    "daily plan done, then write one",
+    ui_text():find("plan done", 1, true) ~= nil and ui_text():find("now write one", 1, true) ~= nil,
+    ui_text()
+  )
+  local plan_topic2 = spx.result.routine_done.topic
+  vim.api.nvim_feedkeys("E", "tx", false)
+  vim.wait(50)
+  local wc = require("typr.plus.compose").current()
+  lib.check(
+    "E: a write prompt on the plan's grammar point",
+    wc and wc.topic == plan_topic2,
+    vim.inspect { wc and wc.topic, plan_topic2 }
+  )
+  require("typr.plus.compose").close()
+  vim.api.nvim_set_current_win(state.win)
   local _, plan_today = grammar.plans(7)
   lib.check("plan kept for today", plan_today == true)
   vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
@@ -1377,6 +1392,38 @@ lib.run(function()
     if say_ok == 1 then
       lib.check("anki: audio for every card (macOS)", exported and exported[3] == exported[2], vim.inspect(exported))
     end
+  end
+
+  do
+    -- gaps: another right word counts (might / could / may)
+    lib.check("also right: could for might", grammar.also_right("modals of deduction", "might", "could"))
+    lib.check("not right: must for might", not grammar.also_right("modals of deduction", "might", "must"))
+    lib.check("no alternatives in collocations", not grammar.also_right("make / do", "make", "do"))
+    local function gap_test(text, word, typed)
+      vim.cmd "TyprTest gaps"
+      vim.wait(100)
+      state.default_lines = { text }
+      local a = text:find(word, 1, true)
+      spx.mask = { style = "gap", at = {} }
+      for i = a, a + #word - 1 do
+        spx.mask.at[i] = true
+      end
+      spx.sentences = { { entry = { text, "B2", "modals of deduction" }, from = 1, to = #text } }
+      require("typr.utils").set_emptylines()
+      vim.api.nvim_win_set_cursor(state.win, { state.words_row + 1, state.xpad })
+      vim.api.nvim_feedkeys("i" .. text:sub(1, a - 1) .. typed .. text:sub(a + #word), "tx", false)
+      vim.wait(300)
+      return state.finished and spx.result and spx.result.gaps, ui_text()
+    end
+    local g1, u1 = gap_test("It might be a problem with the network.", "might", "could")
+    lib.check("gaps: could for might, same length: right", g1 and g1[1] == g1[2], vim.inspect(g1))
+    lib.check("gaps: says it was also right", u1:find("could ✓ (or might)", 1, true) ~= nil, u1)
+    local g2 = gap_test("It might be a problem with the network.", "might", "may")
+    lib.check("gaps: may for might, shorter: right", g2 and g2[1] == g2[2], vim.inspect(g2))
+    local g3 = gap_test("She may be at home by now.", "may", "could")
+    lib.check("gaps: could for may, longer: right", g3 and g3[1] == g3[2], vim.inspect(g3))
+    local g4 = gap_test("She may be at home by now.", "may", "must")
+    lib.check("gaps: must for may: still wrong", g4 and g4[1] < g4[2], vim.inspect(g4))
   end
 
   -- typing outside the tests, from the config's tracker file

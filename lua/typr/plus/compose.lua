@@ -415,13 +415,16 @@ end
 
 -- A new prompt: the daily plan's point, else the weakest point of your
 -- level half the time and any point of it otherwise.
-function M.new_prompt()
+function M.new_prompt(topic_wanted)
   local g, S = require "typr.plus.grammar", require "typr.plus.shared"
   local level = g.level()
   local pool = vim.tbl_filter(function(s)
     return not level or s[2] == level
   end, require "typr.constants.sentences")
-  local topic = S.force_topic or (math.random() < 0.5 and g.weakest(level)) or pool[math.random(1, #pool)][3]
+  local topic = (type(topic_wanted) == "string" and topic_wanted)
+    or S.force_topic
+    or (math.random() < 0.5 and g.weakest(level))
+    or pool[math.random(1, #pool)][3]
   local same = vim.tbl_filter(function(s)
     return s[3] == topic
   end, pool)
@@ -636,7 +639,9 @@ function M.close()
   cur = nil
 end
 
-function M.open()
+-- opts.topic: the grammar point of the first prompt (the daily plan's).
+function M.open(opts)
+  opts = opts or {}
   if cur then
     M.close()
   end
@@ -685,7 +690,9 @@ function M.open()
   local buf = cur.buf
   for _, mode in ipairs { "n", "i" } do
     vim.keymap.set(mode, "<C-s>", M.run_check, { buffer = buf, desc = "Check the sentence (LanguageTool)" })
-    vim.keymap.set(mode, "<C-n>", M.new_prompt, { buffer = buf, desc = "New prompt" })
+    vim.keymap.set(mode, "<C-n>", function()
+      M.new_prompt()
+    end, { buffer = buf, desc = "New prompt" })
     vim.keymap.set(mode, "<C-f>", M.run_feedback, { buffer = buf, desc = "Claude: how natural is it?" })
   end
   vim.keymap.set("n", "<CR>", M.run_check, { buffer = buf, desc = "Check the sentence" })
@@ -697,7 +704,7 @@ function M.open()
       vim.schedule(M.close)
     end,
   })
-  M.new_prompt()
+  M.new_prompt(opts.topic)
   vim.cmd.startinsert()
   -- start the server now: the first check is then quick
   if type(vim.g.typr_check) ~= "function" then
