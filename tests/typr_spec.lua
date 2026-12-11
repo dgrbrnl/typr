@@ -1459,7 +1459,35 @@ lib.run(function()
         local dur = sp_mod.wav_duration(hi)
         lib.check("wav length from its header", dur and math.abs(dur - 0.5) < 0.01, dur)
         local onset = sp_mod.speech_start(wav2)
-        lib.check("speech start: after the click and the quiet, before the speech", onset > 1.0 and onset < 1.25, onset)
+        lib.check("copy start: never after the first sound (the click at 0.3 s)", onset > 0.05 and onset <= 0.3, onset)
+        -- soft words, then louder ones: the soft ones stay (they were cut)
+        local wav3 = lib.TMP .. "/soft.wav"
+        vim.fn.system {
+          "ffmpeg",
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          "anoisesrc=d=3:c=pink:a=0.003:r=16000",
+          "-f",
+          "lavfi",
+          "-i",
+          "sine=frequency=200:duration=1.1:sample_rate=16000",
+          "-f",
+          "lavfi",
+          "-i",
+          "sine=frequency=220:duration=1.2:sample_rate=16000",
+          "-filter_complex",
+          "[1]volume=0.012,adelay=300:all=1[soft];[2]volume=0.3,adelay=1400:all=1[loud];[0][soft][loud]amix=inputs=3:normalize=0",
+          "-ar",
+          "16000",
+          "-y",
+          wav3,
+        }
+        local s3 = sp_mod.speech_start(wav3)
+        lib.check("copy start: soft first words kept", s3 <= 0.3, s3)
         lib.check(
           "playback copy: both waits get the finished file",
           #got == 2

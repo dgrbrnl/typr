@@ -950,13 +950,11 @@ function M.stop_playback()
   end
 end
 
--- Where your speech starts in a recording (seconds): the first 0.4 s in
--- which 28 of 40 slices of 10 ms are 15 dB over the room (the quietest
--- tenth, the mic's digital silence at the start left out) and within 25 dB
--- of your loudest; then back to where it rose (0.15 s at most) and 0.12 s
--- more. A breath, a lip sound or the click of a key is shorter and skipped
--- (one 0.2 s breath, then 0.8 s of quiet, is what played as "a break"). 0
--- when unsure.
+-- Where the playback copy starts (seconds): just before the first sound
+-- over the room — a soft word, a breath, anything 6 dB over the quietest
+-- tenth for 30 ms — less 0.15 s. Only the silence before it goes. (A finder
+-- of "real speech" cut soft first words: "Do we need to" said quietly over
+-- a fan played as "bring anything to the party".) 0 when unsure.
 function M.speech_start(path)
   local x = M.read_pcm16(path)
   if not x or #x < 3200 then
@@ -972,27 +970,16 @@ function M.speech_start(path)
     db[#db + 1] = 10 * math.log10(e / win + 1)
   end
   local sounding = vim.tbl_filter(function(v)
-    return v > 1 -- (not digital silence)
+    return v > 1 -- (not the mic's digital silence at the start)
   end, db)
-  if #sounding < 40 then
+  if #sounding < 20 then
     return 0
   end
   table.sort(sounding)
-  local room, loud = sounding[math.max(1, math.floor(#sounding * 0.1))], sounding[#sounding]
-  local th = math.max(room + 15, loud - 25)
-  for i = 1, #db - 40 do
-    local n = 0
-    for k = i, i + 39 do
-      if db[k] > th then
-        n = n + 1
-      end
-    end
-    if n >= 28 then
-      local j, back = i, 0
-      while j > 1 and back < 15 and db[j - 1] > room + 10 do
-        j, back = j - 1, back + 1
-      end
-      return math.max(0, (j - 1) * win / sr - 0.12)
+  local room = sounding[math.max(1, math.floor(#sounding * 0.1))]
+  for i = 1, #db - 3 do
+    if db[i] > room + 6 and db[i + 1] > room + 6 and db[i + 2] > room + 6 then
+      return math.max(0, (i - 1) * win / sr - 0.15)
     end
   end
   return 0
