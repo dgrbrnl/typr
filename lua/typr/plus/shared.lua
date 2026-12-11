@@ -419,7 +419,8 @@ function M.wrong_positions(state)
   return wrong, exp, typ
 end
 
-local sentence_modes = { phrases = true, gaps = true, dictation = true, passage = true, writing = true, replay = true }
+local sentence_modes =
+  { phrases = true, gaps = true, dictation = true, collocations = true, passage = true, writing = true, replay = true }
 
 -- The text on screen is done (finished, or a timed test rolls over): its
 -- missed words, and each sentence typed to the end for the grammar record.
@@ -472,7 +473,7 @@ function M.text_done(state)
         end
       end
       local is_wrong
-      if mode == "gaps" then
+      if mode == "gaps" or mode == "collocations" then
         is_wrong = gaps_ok < gaps
       elseif mode == "dictation" then
         is_wrong = nwrong > 0

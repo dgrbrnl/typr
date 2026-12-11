@@ -7,6 +7,11 @@
 --   exits; vim.g.typr_languagetool_url uses another one instead;
 --   vim.g.typr_languagetool_lang (en-US).
 --   vim.g.typr_check = function(text) → matches: your own checker (tests).
+-- C-f: Claude's feedback on how natural it sounds (opt-in: only with an API
+-- key — ANTHROPIC_API_KEY, or vim.g.typr_claude_key_cmd such as
+-- { "pass", "show", "anthropic" } — and only when you press it; your
+-- sentence is sent to the Claude API). vim.g.typr_claude_model
+-- (claude-opus-5-5). vim.g.typr_ask = function(text, ctx) → answer (tests).
 -- The first check of each prompt counts in the record (grammar.lua):
 -- sentences written, without problems, using the point.
 local M = {}
@@ -335,6 +340,15 @@ local function info_lines()
     { { "  Example  ", "Comment" }, { cur.example, "Comment" } },
   }
   local r = cur.result
+  if cur.claude then
+    out[#out + 1] = { { "" } }
+    out[#out + 1] = { { "  Claude", cur.claude_err and "DiagnosticWarn" or "Title" } }
+    for l in (cur.claude .. "\n"):gmatch "([^\n]*)\n" do
+      if l ~= "" then
+        out[#out + 1] = { { "    " .. l, cur.claude_err and "Comment" or nil } }
+      end
+    end
+  end
   if r then
     out[#out + 1] = { { "" } }
     if r.err then
@@ -419,12 +433,140 @@ function M.new_prompt()
   local ex = same[math.random(1, #same)]
   cur.topic, cur.level, cur.example = topic, ex[2], ex[1]
   cur.subject = M.subjects[math.random(1, #M.subjects)]
-  cur.checked, cur.result = false, nil
+  cur.checked, cur.result, cur.claude = false, nil, nil
   if cur.buf and vim.api.nvim_buf_is_valid(cur.buf) then
     vim.api.nvim_buf_set_lines(cur.buf, 0, -1, false, { "" })
     vim.diagnostic.reset(ns, cur.buf)
   end
   render_info()
+end
+
+-- Claude ------------------------------------------------------------------
+
+M.claude_system = table.concat({
+  "You are an English writing coach for an adult learner (B1 to C1) who uses English at work.",
+  "The learner wrote one sentence to practise a grammar point.",
+  "Reply in at most 4 short lines of plain text, no markdown:",
+  "1) Correct? yes / no, and the mistake if any.",
+  "2) Natural? How a fluent speaker would say it, as one improved sentence (or 'already natural').",
+  "3) One short tip about word choice, collocation or register.",
+  "Be direct and kind. Do not repeat the rule unless it was misused.",
+}, " ")
+
+local function api_key(cb)
+  local key = vim.env.ANTHROPIC_API_KEY
+  if key and key ~= "" then
+    return cb(key)
+  end
+  local cmd = vim.g.typr_claude_key_cmd
+  if type(cmd) ~= "table" then
+    return cb(nil)
+  end
+  pcall(vim.system, cmd, { text = true }, function(out)
+    vim.schedule(function()
+      local k = out.code == 0 and vim.trim((out.stdout or ""):match "[^\n]*") or nil
+      cb(k ~= "" and k or nil)
+    end)
+  end)
+end
+
+-- Ask Claude about text (ctx: topic, level, subject). cb(answer) or cb(nil, err).
+function M.ask(text, ctx, cb)
+  if type(vim.g.typr_ask) == "function" then
+    return cb(vim.g.typr_ask(text, ctx))
+  end
+  api_key(function(key)
+    if not key then
+      return cb(nil, "Claude feedback needs ANTHROPIC_API_KEY (or vim.g.typr_claude_key_cmd)")
+    end
+    local body = vim.json.encode {
+      model = vim.g.typr_claude_model or "claude-opus-5-5",
+      max_tokens = 2000,
+      output_config = { effort = "low" },
+      fallbacks = "default",
+      system = M.claude_system,
+      messages = {
+        {
+          role = "user",
+          content = ("Grammar point: %s (%s). Topic: %s.\nSentence: %s"):format(
+            ctx.topic,
+            ctx.level,
+            ctx.subject,
+            text
+          ),
+        },
+      },
+    }
+    -- the key goes in a private file, not on the command line
+    local hdr = vim.fn.tempname()
+    vim.fn.writefile({ "x-api-key: " .. key }, hdr)
+    vim.uv.fs_chmod(hdr, 384) -- 0600
+    local ok = pcall(vim.system, {
+      "curl",
+      "-s",
+      "--max-time",
+      "60",
+      "https://api.anthropic.com/v1/messages",
+      "-H",
+      "content-type: application/json",
+      "-H",
+      "anthropic-version: 2026-10-21",
+      "-H",
+      "anthropic-beta: server-side-fallback-2026-07-01",
+      "-H",
+      "@" .. hdr,
+      "-d",
+      "@-",
+    }, { stdin = body, text = true }, function(out)
+      os.remove(hdr)
+      vim.schedule(function()
+        local okj, r = pcall(vim.json.decode, out.stdout or "")
+        if not okj or type(r) ~= "table" then
+          return cb(nil, "no answer from the Claude API")
+        end
+        if r.type == "error" then
+          return cb(nil, "Claude API: " .. ((r.error or {}).message or "error"))
+        end
+        if r.stop_reason == "refusal" then
+          return cb(nil, "Claude declined this one")
+        end
+        local parts = {}
+        for _, b in ipairs(r.content or {}) do
+          if b.type == "text" then
+            parts[#parts + 1] = b.text
+          end
+        end
+        local answer = vim.trim(table.concat(parts, "\n"))
+        cb(answer ~= "" and answer or nil, answer == "" and "empty answer" or nil)
+      end)
+    end)
+    if not ok then
+      os.remove(hdr)
+      cb(nil, "curl failed to start")
+    end
+  end)
+end
+
+-- C-f: Claude's feedback on what is written.
+function M.run_feedback()
+  if not cur or not vim.api.nvim_buf_is_valid(cur.buf) then
+    return
+  end
+  local text = vim.trim(table.concat(vim.api.nvim_buf_get_lines(cur.buf, 0, -1, false), " "))
+  if text == "" then
+    return
+  end
+  cur.claude = "asking Claude…"
+  render_info()
+  local mine = cur
+  M.ask(text, { topic = cur.topic, level = cur.level, subject = cur.subject }, function(answer, err)
+    if mine ~= cur then
+      return
+    end
+    cur.claude = answer or err
+    cur.claude_err = answer == nil
+    render_info()
+  end)
 end
 
 -- C-s: check what is written.
@@ -531,7 +673,7 @@ function M.open()
     border = "rounded",
     title = " your sentence ",
     title_pos = "center",
-    footer = " C-s check · C-n new prompt · q close (normal mode) ",
+    footer = " C-s check · C-f Claude · C-n new prompt · q close (normal mode) ",
     footer_pos = "center",
     zindex = 150,
   })
@@ -544,6 +686,7 @@ function M.open()
   for _, mode in ipairs { "n", "i" } do
     vim.keymap.set(mode, "<C-s>", M.run_check, { buffer = buf, desc = "Check the sentence (LanguageTool)" })
     vim.keymap.set(mode, "<C-n>", M.new_prompt, { buffer = buf, desc = "New prompt" })
+    vim.keymap.set(mode, "<C-f>", M.run_feedback, { buffer = buf, desc = "Claude: how natural is it?" })
   end
   vim.keymap.set("n", "<CR>", M.run_check, { buffer = buf, desc = "Check the sentence" })
   vim.keymap.set("n", "q", M.close, { buffer = buf, nowait = true, desc = "Close" })

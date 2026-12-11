@@ -230,7 +230,7 @@ function M.before_finish(state)
 end
 
 -- on_finish(), after: the result is 2 rows taller (the keyboard rows).
-local spoken = { phrases = true, gaps = true, dictation = true }
+local spoken = { phrases = true, gaps = true, dictation = true, collocations = true }
 
 -- The text on screen, read aloud (a: hear it, A: slowly).
 function M.say(slow)
@@ -269,7 +269,7 @@ function M.after_save(state)
   for _, d in ipairs(S.done) do
     grammar.record(d.entry, d)
     -- gaps and dictation move the auto level
-    if mode == "gaps" or mode == "dictation" then
+    if mode == "gaps" or mode == "dictation" or mode == "collocations" then
       res.level_moved = grammar.level_result(d.entry[2], not d.wrong) or res.level_moved
     end
     gaps, gaps_ok = gaps + d.gaps, gaps_ok + d.gaps_ok
@@ -277,7 +277,7 @@ function M.after_save(state)
       reviews = reviews + 1
     end
   end
-  if state.config.mode == "gaps" then
+  if state.config.mode == "gaps" or state.config.mode == "collocations" then
     res.gaps = { gaps_ok, gaps }
   end
   res.reviews = reviews
@@ -527,6 +527,7 @@ M.help_lines = {
   { "Learn", "a  hear it    A  slowly    S  say it (whisper checks)    v  voice on/off" },
   { "", "x  retype the words you missed    C-s  (typing) hear again, slower" },
   { "", "<Leader>ze / :TyprTest write  write your own sentence (LanguageTool)" },
+  { "", ":TyprTest collocations  word partners    :TyprAnki  cards for your phone" },
   { "Words", "n  numbers    c  capitals    s  symbols" },
   { "Code", "f  language    >  indentation" },
   { "Help", "e  stop on error    t  pace caret on/off    T  auto / fixed pace" },

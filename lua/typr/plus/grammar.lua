@@ -77,12 +77,16 @@ local function words_of(chars)
 end
 
 local cache = {}
+M.fixed = {} -- topic|text → the gap set given with the text (collocations)
 
 -- The character indices of text the gaps mode hides (a set), or nil when
 -- none of the grammar point's words is in it: the first 3, of them at most
 -- one found by a pattern ("*ing").
 function M.gaps(text, topic)
   local key = topic .. "|" .. text
+  if M.fixed[key] then
+    return M.fixed[key]
+  end
   if cache[key] ~= nil then
     return cache[key] or nil
   end

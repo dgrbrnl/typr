@@ -31,6 +31,7 @@ M.catalog = {
   { name = "sentences", mode = "phrases", desc = "a grammar sentence, B1 to C1 (g: level)" },
   { name = "gaps", mode = "gaps", desc = "fill in the gap: the grammar words are hidden" },
   { name = "dictation", mode = "dictation", desc = "listen and type: the sentence is spoken, not shown" },
+  { name = "collocations", mode = "collocations", desc = "word partners: make a decision, heavy rain (word hidden)" },
   { name = "words", mode = "words", desc = "10 of the 1,000 most common words" },
   { name = "drill", mode = "drill", desc = "words packed with your weak keys and slow pairs" },
   { name = "code", mode = "code", desc = "a line from your own code" },
@@ -165,7 +166,7 @@ local function pool_for(mode, sentences)
     end, pool)
     pool = #t > 0 and t or pool
   end
-  if mode == "gaps" then
+  if mode == "gaps" or mode == "collocations" then
     local t = vim.tbl_filter(function(s)
       return grammar.gaps(s[1], s[3]) ~= nil
     end, pool)
@@ -203,13 +204,44 @@ local function choose(state, pool)
   return e
 end
 
--- Lines of sentences for phrases / gaps / dictation, with what the grammar
+-- The collocations (lua/typr/constants/collocations.lua) as { text, level,
+-- group }, their [bracketed] words registered as the gaps.
+local colloc
+function M.collocations()
+  if colloc then
+    return colloc
+  end
+  local grammar = require "typr.plus.grammar"
+  colloc = {}
+  for _, c in ipairs(require "typr.constants.collocations") do
+    local text = c[1]:gsub("[%[%]]", "")
+    local set, i = {}, 0
+    local inside = false
+    for ch in c[1]:gmatch "." do
+      if ch == "[" then
+        inside = true
+      elseif ch == "]" then
+        inside = false
+      else
+        i = i + 1
+        if inside then
+          set[i] = true
+        end
+      end
+    end
+    grammar.fixed[c[3] .. "|" .. text] = set
+    colloc[#colloc + 1] = { text, c[2], c[3] }
+  end
+  return colloc
+end
+
+-- Lines of sentences for phrases / gaps / dictation / collocations, with what the grammar
 -- record and the masks need (S.sentences, S.mask).
 function M.sentence_lines(state, mode)
   local grammar = require "typr.plus.grammar"
-  local pool = pool_for(mode, require "typr.constants.sentences")
+  local pool = pool_for(mode, mode == "collocations" and M.collocations() or require "typr.constants.sentences")
   local mask
-  if mode == "gaps" then
+  if mode == "gaps" or mode == "collocations" then
     mask = { style = "gap", at = {} }
   elseif mode == "dictation" then
     mask = { style = "dictation", at = {} }
@@ -220,7 +252,7 @@ function M.sentence_lines(state, mode)
     local e = choose(state, pool)
     local n = #S.chars(e[1])
     S.sentences[#S.sentences + 1] = { entry = e, from = off + 1, to = off + n }
-    if mode == "gaps" then
+    if mask and mask.style == "gap" then
       for k in pairs(grammar.gaps(e[1], e[3]) or {}) do
         mask.at[off + k] = true
       end
@@ -572,6 +604,9 @@ function M.build(utils, state)
     end,
     dictation = function()
       return M.sentence_lines(state, "dictation")
+    end,
+    collocations = function()
+      return M.sentence_lines(state, "collocations")
     end,
     replay = function()
       return M.replay_lines(state, S.replay and S.replay.words or {}) or M.sentence_lines(state, "phrases")

@@ -23,3 +23,8 @@ end, {
 vim.api.nvim_create_user_command("TyprProgress", function()
   require("typr.plus.panel").open()
 end, {})
+
+-- the practice as Anki cards: due reviews and weak points, with audio
+vim.api.nvim_create_user_command("TyprAnki", function()
+  require("typr.plus.anki").run()
+end, {})

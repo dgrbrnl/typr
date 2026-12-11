@@ -68,6 +68,15 @@ Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
     `brew install languagetool`) plus checks for learner mistakes it misses
     (used to + -ing, wish + would have, present perfect + yesterday …);
     problems are underlined with the fix.
+  - **Claude** (`C-f` in the write window, opt-in): how natural your sentence
+    sounds and a better wording, from the Claude API — only with
+    `ANTHROPIC_API_KEY` (or `typr_claude_key_cmd`), and only when pressed;
+  - **collocations** (`:TyprTest collocations`): 120 sentences of word
+    partners (make / do, take / have, heavy rain, depend on, meet a deadline)
+    with the partner word hidden;
+  - **`:TyprAnki`**: the sentences due for review and of your weakest points
+    as Anki cards (gap on the front, answer and rule on the back, spoken
+    audio on macOS) in `~/Documents/typr-anki`, for practice on the phone.
 - **Missed words** (`x` after a test): the words you got wrong, 3 times each.
 - **Daily plan** (`D`, `:TyprTest daily`, about 5 minutes): a drill, your
   weakest grammar point (sentences, then gaps), dictation, a paragraph, 30 s

@@ -29,7 +29,7 @@ local function length_chip(line)
   end
 end
 
-local topic_modes = { phrases = true, gaps = true, dictation = true, passage = true }
+local topic_modes = { phrases = true, gaps = true, dictation = true, collocations = true, passage = true }
 
 -- The row between the header and the text: the level and grammar point of
 -- the sentence (a paragraph: its kind), "review" when it came back, the
@@ -79,8 +79,9 @@ function M.header()
     chip(line, "w", "Weak keys", vim.g.typr_weak_keys)
     chip(line, "v", "Voice", voice.on())
     length_chip(line)
-  elseif c.mode == "gaps" or c.mode == "dictation" then
-    chip(line, "p", c.mode == "gaps" and "Gaps" or "Dictation", true)
+  elseif c.mode == "gaps" or c.mode == "dictation" or c.mode == "collocations" then
+    local names = { gaps = "Gaps", dictation = "Dictation", collocations = "Collocations" }
+    chip(line, c.mode == "collocations" and "m" or "p", names[c.mode], true)
     chip(line, "t", pace.label(), paced)
     chip(line, "v", "Voice", voice.on())
     length_chip(line)
@@ -280,7 +281,7 @@ function M.notes()
       or { { "back to " .. lvl .. " for now", "ExYellow" } }
   elseif (res.reviews or 0) > 0 then
     third = { { "↻ back for review soon", "ExYellow" } }
-  elseif S.state().stats.accuracy and S.state().stats.accuracy < 95 and mode ~= "gaps" and mode ~= "dictation" then
+  elseif S.state().stats.accuracy and S.state().stats.accuracy < 95 and not ({ gaps = 1, dictation = 1, collocations = 1 })[mode] then
     -- speed only grows on accurate typing
     third = { { "accuracy first: ", "ExYellow" }, { "slow down until 95%+", "CommentFg" } }
   elseif topic_modes[mode] and mode ~= "passage" then

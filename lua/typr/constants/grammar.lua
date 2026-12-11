@@ -5,6 +5,13 @@
 --         as written; the first 3 found in a sentence). "*ing": any word
 --         with that ending.
 return {
+  -- collocations (lua/typr/constants/collocations.lua: the gap is the bracketed word)
+  ["make / do"] = { note = "make: create, decide, plan · do: tasks, work, favors", gaps = "" },
+  ["take / have / get / pay"] = { note = "take a break · have a look · get in touch · pay attention", gaps = "" },
+  ["adjective + noun"] = { note = "heavy rain · strong competition · sharp increase", gaps = "" },
+  ["verb + preposition"] = { note = "depend on · insist on · apologize for · agree with", gaps = "" },
+  ["adverb + adjective"] = { note = "highly unlikely · fully aware · deeply moved", gaps = "" },
+  ["work and business"] = { note = "meet a deadline · reach an agreement · raise an issue", gaps = "" },
   ["present perfect"] = {
     note = "have/has + done: past action, present result",
     gaps = "have has haven't hasn't i've we've they've you've ever never since for yet already just",

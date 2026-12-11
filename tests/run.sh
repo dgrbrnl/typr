@@ -7,4 +7,5 @@ cd "$root"
 if [ -z "${VOLT:-}" ] && [ ! -d .tests/volt ]; then
   git clone -q --depth 1 https://github.com/nvzone/volt .tests/volt
 fi
-nvim --headless -u tests/minimal_init.lua -c "luafile tests/typr_spec.lua"
+# (cquit 2: reached only when the spec fails to load; a run quits by itself)
+nvim --headless -u tests/minimal_init.lua -c "luafile tests/typr_spec.lua" -c "cquit 2"
