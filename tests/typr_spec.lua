@@ -1313,40 +1313,44 @@ lib.run(function()
     -- the playback copy: a play asked for while it is written waits for it
     -- (never a half-written file), and it appears complete under its name
     local wav = lib.TMP .. "/rec_part.wav"
-    vim.fn.system {
-      "ffmpeg",
-      "-hide_banner",
-      "-loglevel",
-      "error",
-      "-f",
-      "lavfi",
-      "-i",
-      "sine=frequency=300:duration=1",
-      "-ar",
-      "16000",
-      "-y",
-      wav,
-    }
-    if vim.v.shell_error == 0 then
-      local got = {}
-      sp_mod.prepare(wav, function(f)
-        got[#got + 1] = { f, vim.uv.fs_stat(f) and vim.uv.fs_stat(f).size or 0 }
-      end)
-      sp_mod.prepare(wav, function(f)
-        got[#got + 1] = { f, vim.uv.fs_stat(f) and vim.uv.fs_stat(f).size or 0 }
-      end)
-      vim.wait(5000, function()
-        return #got == 2
-      end, 20)
-      lib.check(
-        "playback copy: both waits get the finished file",
-        #got == 2
-          and got[1][1]:find "%.loud%.wav$"
-          and got[1][2] > 30000
-          and got[2][2] == got[1][2]
-          and not vim.uv.fs_stat(got[1][1] .. ".part"),
-        vim.inspect(got)
-      )
+    if vim.fn.executable "ffmpeg" == 0 then
+      lib.skip("playback copy: both waits get the finished file", "no ffmpeg here")
+    else
+      vim.fn.system {
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=300:duration=1",
+        "-ar",
+        "16000",
+        "-y",
+        wav,
+      }
+      if vim.v.shell_error == 0 then
+        local got = {}
+        sp_mod.prepare(wav, function(f)
+          got[#got + 1] = { f, vim.uv.fs_stat(f) and vim.uv.fs_stat(f).size or 0 }
+        end)
+        sp_mod.prepare(wav, function(f)
+          got[#got + 1] = { f, vim.uv.fs_stat(f) and vim.uv.fs_stat(f).size or 0 }
+        end)
+        vim.wait(5000, function()
+          return #got == 2
+        end, 20)
+        lib.check(
+          "playback copy: both waits get the finished file",
+          #got == 2
+            and got[1][1]:find "%.loud%.wav$"
+            and got[1][2] > 30000
+            and got[2][2] == got[1][2]
+            and not vim.uv.fs_stat(got[1][1] .. ".part"),
+          vim.inspect(got)
+        )
+      end
     end
 
     -- coach: listen › speak › check; right → your recording, then the next
