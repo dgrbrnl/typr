@@ -27,6 +27,8 @@ lib.run(function()
   vim.fn.delete(vim.g.typr_plus_file)
   vim.g.typr_pace_wpm = 90
   require("typr").setup { stats_filepath = lib.TMP .. "/typrstats" }
+  lib.check("level: auto by default", vim.g.typr_level == "auto")
+  vim.g.typr_level = "all" -- (the draws below count over every level)
   local ok, err = pcall(vim.cmd, "Typr")
   lib.check(":Typr runs", ok, err)
   vim.wait(300)
@@ -131,7 +133,8 @@ lib.run(function()
   )
   vim.g.typr_weak_keys = weak_was
 
-  -- g: a level filter
+  -- g: a level filter (auto → B1 → B2 → C1 → all)
+  vim.g.typr_level = "auto"
   vim.api.nvim_feedkeys("g", "tx", false)
   vim.wait(100)
   local b1 = true
@@ -146,7 +149,11 @@ lib.run(function()
     vim.api.nvim_feedkeys("g", "tx", false)
   end
   vim.wait(100)
-  lib.check("g: B2, C1, then all", vim.g.typr_level == nil)
+  lib.check("g: B2, C1, then all", vim.g.typr_level == "all")
+  vim.api.nvim_feedkeys("g", "tx", false)
+  vim.wait(100)
+  lib.check("g: then auto again (the default)", vim.g.typr_level == "auto")
+  vim.g.typr_level = "all"
 
   local function sp_code_src()
     return require("typr.plus.shared").code_src
@@ -886,7 +893,7 @@ lib.run(function()
   end
   lib.check("a rule for every grammar point", vim.tbl_isempty(no_note), vim.inspect(vim.tbl_keys(no_note)))
   lib.check("rules fit the row (56 columns)", vim.tbl_isempty(long_note), vim.inspect(long_note))
-  lib.check("gaps in 410+ of the sentences", gapped >= 410, gapped .. " of " .. #all_sentences)
+  lib.check("gaps in 620+ of the sentences", gapped >= 620, gapped .. " of " .. #all_sentences)
   lib.check("at most 3 gaps a sentence", #too_many == 0, vim.inspect(too_many))
   local g3 = grammar.gaps("If I had known, I would have called you.", "third conditional")
   local shown = {}
@@ -919,7 +926,7 @@ lib.run(function()
 
   -- gaps: hidden words, the answer and the rule once it's over ------------
   local spx = require "typr.plus.shared"
-  vim.g.typr_level = nil
+  vim.g.typr_level = "all"
   vim.cmd "TyprTest gaps"
   vim.wait(150)
   local gline = state.default_lines[1]
@@ -1116,6 +1123,185 @@ lib.run(function()
   vim.wait(100)
   lib.check("sentences: the rule shown", ui_text():find(grammar.note(spx.sentence[3]):sub(1, 15), 1, true) ~= nil)
 
+  -- auto level: up after 15 right at B1, down after 10 mostly wrong -------
+  vim.g.typr_level = "auto"
+  local gdat = grammar.data()
+  gdat.level, gdat.by_level = "B1", {}
+  local moved
+  for _ = 1, 15 do
+    moved = grammar.level_result("B1", true) or moved
+  end
+  lib.check("auto level: B1 → B2 after 15 right", moved == "up" and gdat.level == "B2" and grammar.level() == "B2")
+  moved = nil
+  for _ = 1, 10 do
+    moved = grammar.level_result("B2", false) or moved
+  end
+  lib.check("auto level: back to B1 when it goes badly", moved == "down" and gdat.level == "B1")
+  lib.check(
+    "a fixed level doesn't move",
+    (function()
+      vim.g.typr_level = "C1"
+      local m
+      for _ = 1, 20 do
+        m = grammar.level_result("C1", true) or m
+      end
+      return m == nil and grammar.level() == "C1" and grammar.level_label() == "C1 only"
+    end)()
+  )
+  vim.g.typr_level = "all"
+  lib.check("all levels", grammar.level() == nil and grammar.level_label() == "all levels")
+
+  -- accuracy first: a sloppy sentence test says so
+  local ui_mod2 = require "typr.plus.ui"
+  local acc_was, res_was = state.stats.accuracy, spx.result
+  state.stats.accuracy, spx.result = 90, {}
+  local row3 = table.concat(vim.tbl_map(function(c)
+    return c[1]
+  end, ui_mod2.notes()[3] or {}))
+  state.stats.accuracy, spx.result = acc_was, res_was
+  lib.check("under 95%: accuracy first", row3:find("accuracy first", 1, true) ~= nil, row3)
+
+  -- speaking: the words heard are compared with the sentence -------------
+  local speak = require "typr.plus.speak"
+  local r1, t1, m1 =
+    speak.compare("I've never seen such a beautiful sunset.", "I have never seen such a beautiful sunset")
+  lib.check("compare: contractions and punctuation don't count", r1 == t1 and #m1 == 0, vim.inspect { r1, t1, m1 })
+  local r2, t2, m2 = speak.compare("We thought the world was flat.", "we taught the word was flat")
+  lib.check(
+    "compare: thought / world missed",
+    r2 == 4 and t2 == 6 and m2[1] == "thought" and m2[2] == "world",
+    vim.inspect { r2, t2, m2 }
+  )
+  vim.cmd "TyprTest sentences"
+  vim.wait(150)
+  local sline = state.default_lines[1]
+  vim.api.nvim_feedkeys("i" .. sline, "tx", false)
+  vim.wait(300)
+  local first_word = sline:match "^(%a+)"
+  vim.g.typr_hear = function(expected)
+    return (expected:gsub("^%a+", "Mumble"))
+  end
+  vim.api.nvim_feedkeys("S", "tx", false)
+  vim.wait(150)
+  local sui = ui_text()
+  lib.check(
+    "S: said n/m, the word to say again",
+    sui:find("said ", 1, true) ~= nil and sui:find(first_word:lower(), 1, true) ~= nil,
+    sui
+  )
+  lib.check("S: what was heard", sui:find("heard: Mumble", 1, true) ~= nil, sui)
+  lib.check("S: the word kept to practise", (grammar.data().sounds[first_word:lower()] or 0) >= 1)
+  vim.g.typr_hear = function(expected)
+    return expected
+  end
+  vim.api.nvim_feedkeys("S", "tx", false)
+  vim.wait(150)
+  lib.check("S: all words right", ui_text():find("said all", 1, true) ~= nil, ui_text())
+  vim.g.typr_hear = nil
+
+  -- writing: a prompt, the check, problems underlined, the record ---------
+  vim.g.typr_check = function(text)
+    local a = text:find("would of", 1, true)
+    if not a then
+      return {}
+    end
+    return { { offset = a - 1, length = 8, message = "Use would have.", replacements = { "would have" } } }
+  end
+  local compose = require "typr.plus.compose"
+  local c = compose.open()
+  vim.wait(50)
+  lib.check("write: two windows, the prompt", c.info_win and vim.api.nvim_win_is_valid(c.info_win) and c.topic ~= nil)
+  local info = table.concat(vim.api.nvim_buf_get_lines(c.info_buf, 0, -1, false), "\n")
+  lib.check(
+    "write: point, subject, rule, example",
+    info:find(c.topic, 1, true)
+      and info:find("About", 1, true)
+      and info:find("Rule", 1, true)
+      and info:find(c.example, 1, true) ~= nil,
+    info
+  )
+  -- third conditional on purpose, with a mistake
+  c.topic = "third conditional"
+  vim.api.nvim_buf_set_lines(c.buf, 0, -1, false, { "If I had left earlier, I would of caught the train." })
+  compose.run_check()
+  vim.wait(50)
+  local diags = vim.diagnostic.get(c.buf)
+  info = table.concat(vim.api.nvim_buf_get_lines(c.info_buf, 0, -1, false), "\n")
+  lib.check(
+    "write: the problem underlined at its words",
+    #diags == 1 and diags[1].col == 25 and diags[1].end_col == 33,
+    vim.inspect(diags)
+  )
+  lib.check("write: the fix shown", info:find("would of → would have", 1, true) ~= nil, info)
+  lib.check("write: the point's words found", info:find("uses the point", 1, true) ~= nil, info)
+  local wtoday = grammar.data().written[os.date "%Y-%m-%d"]
+  lib.check(
+    "write: counted once, not clean",
+    wtoday and wtoday.n == 1 and wtoday.clean == 0 and wtoday.used == 1,
+    vim.inspect(wtoday)
+  )
+  vim.api.nvim_buf_set_lines(c.buf, 0, -1, false, { "If I had left earlier, I would have caught the train." })
+  compose.run_check()
+  vim.wait(50)
+  info = table.concat(vim.api.nvim_buf_get_lines(c.info_buf, 0, -1, false), "\n")
+  lib.check(
+    "write: fixed, no problems",
+    info:find("no grammar or spelling problems", 1, true) ~= nil and #vim.diagnostic.get(c.buf) == 0
+  )
+  lib.check("write: a re-check isn't counted again", grammar.data().written[os.date "%Y-%m-%d"].n == 1)
+  vim.api.nvim_buf_set_lines(c.buf, 0, -1, false, { "I like trains." })
+  compose.run_check()
+  vim.wait(50)
+  info = table.concat(vim.api.nvim_buf_get_lines(c.info_buf, 0, -1, false), "\n")
+  lib.check("write: the point missing is said", info:find("is not there yet", 1, true) ~= nil, info)
+  vim.cmd.stopinsert()
+  vim.api.nvim_feedkeys("q", "tx", false)
+  vim.wait(50)
+  lib.check("write: q closes both", compose.current() == nil and not vim.api.nvim_win_is_valid(c.info_win))
+  vim.g.typr_check = nil
+  vim.api.nvim_set_current_win(state.win)
+
+  -- the learner mistakes LanguageTool misses: caught, and no false alarms
+  local missed_bad = {}
+  for _, t in ipairs {
+    "I used to saving money.",
+    "I wish I would have more time.",
+    "She suggested me to take a break.",
+    "He made me to wait for an hour.",
+    "I have seen him yesterday.",
+    "I've finished it last week.",
+    "He told that he was tired.",
+    "Although it was late, but we kept working.",
+    "I am living here since 2015.",
+  } do
+    if #compose.learner_matches(t) == 0 then
+      missed_bad[#missed_bad + 1] = t
+    end
+  end
+  lib.check("learner rules: every mistake caught", #missed_bad == 0, vim.inspect(missed_bad))
+  local false_alarms = {}
+  for _, list in ipairs { require "typr.constants.sentences", require "typr.constants.paragraphs" } do
+    for _, e in ipairs(list) do
+      if #compose.learner_matches(e[1]) > 0 then
+        false_alarms[#false_alarms + 1] = e[1]
+      end
+    end
+  end
+  for _, t in ipairs { "I'm used to working late.", "Prices have gone up since last year.", "I wish you would stop." } do
+    if #compose.learner_matches(t) > 0 then
+      false_alarms[#false_alarms + 1] = t
+    end
+  end
+  lib.check("learner rules: no alarm on correct sentences", #false_alarms == 0, vim.inspect(false_alarms))
+
+  -- typing outside the tests, from the config's tracker file
+  vim.g.typr_real_file = lib.TMP .. "/typing_real.json"
+  local rf = io.open(vim.g.typr_real_file, "w")
+  rf:write(vim.json.encode { days = { [os.date "%Y-%m-%d"] = { chars = 3000, ms = 60000 } } })
+  rf:close()
+  local rw = require("typr.plus.stats").real_wpm(7)
+  lib.check("real typing: 3000 characters in a minute = 600 wpm", rw == 600, tostring(rw))
+
   -- ? lists every key; any key closes it
   vim.api.nvim_feedkeys("?", "tx", false)
   vim.wait(100)
@@ -1143,6 +1329,16 @@ lib.run(function()
       and ptext:find("Sentences", 1, true)
       and ptext:find("th ", 1, true)
       and ptext:find("q w e r t", 1, true) ~= nil,
+    ptext
+  )
+  lib.check(
+    "progress panel: this week, real typing, grammar, written, spoken",
+    ptext:find("This week", 1, true)
+      and ptext:find("600 wpm in your own writing", 1, true)
+      and ptext:find("points practised", 1, true)
+      and ptext:find("Written", 1, true)
+      and ptext:find("Spoken", 1, true)
+      and ptext:find("Say again", 1, true) ~= nil,
     ptext
   )
   vim.api.nvim_feedkeys("q", "x", false)

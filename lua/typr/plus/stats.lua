@@ -80,6 +80,7 @@ function M.record(key, r)
   table.insert(m.recent, { wpm = r.wpm, acc = r.accuracy, secs = r.secs, date = today, steady = r.steady })
   local d = data.days[today] or { wpm = 0, n = 0 }
   d.wpm, d.n = d.wpm + r.wpm, d.n + 1
+  d.acc = (d.acc or 0) + (r.accuracy or 0)
   data.days[today] = d
   while #m.recent > M.recent do
     table.remove(m.recent, 1)
@@ -144,6 +145,52 @@ function M.daily_wpm(n)
     out[#out + 1] = d and d.n > 0 and math.floor(d.wpm / d.n + 0.5) or false
   end
   return out
+end
+
+-- This week (the last 7 days) and the 7 before: { tests, wpm, acc, days }
+-- (wpm / acc averages, nil without tests).
+function M.week(from)
+  local days, out = M.load().days, { tests = 0, wpm_sum = 0, acc_sum = 0, acc_n = 0, days = 0 }
+  for i = from, from + 6 do
+    local d = days[os.date("%Y-%m-%d", os.time() - i * 86400)]
+    if d and d.n > 0 then
+      out.tests, out.wpm_sum, out.days = out.tests + d.n, out.wpm_sum + d.wpm, out.days + 1
+      if d.acc then
+        out.acc_sum, out.acc_n = out.acc_sum + d.acc, out.acc_n + d.n
+      end
+    end
+  end
+  out.wpm = out.tests > 0 and math.floor(out.wpm_sum / out.tests + 0.5) or nil
+  out.acc = out.acc_n > 0 and math.floor(out.acc_sum / out.acc_n + 0.5) or nil
+  return out
+end
+
+-- Typing outside the tests (your Markdown, commit messages ...), written by
+-- the config's typing tracker: { days = { [date] = { chars, ms } } } in
+-- vim.g.typr_real_file or stdpath("data")/typing_real.json. WPM over the
+-- last n days, and the characters it is based on; nil under 500.
+function M.real_wpm(n)
+  local file = vim.g.typr_real_file or (vim.fn.stdpath "data" .. "/typing_real.json")
+  local f = io.open(file, "r")
+  if not f then
+    return nil
+  end
+  local ok, data = pcall(vim.json.decode, f:read "*a")
+  f:close()
+  if not ok or type(data) ~= "table" or type(data.days) ~= "table" then
+    return nil
+  end
+  local chars, ms = 0, 0
+  for i = 0, (n or 7) - 1 do
+    local d = data.days[os.date("%Y-%m-%d", os.time() - i * 86400)]
+    if d then
+      chars, ms = chars + (d.chars or 0), ms + (d.ms or 0)
+    end
+  end
+  if chars < 500 or ms <= 0 then
+    return nil, chars
+  end
+  return math.floor(chars / 5 / (ms / 60000) + 0.5), chars
 end
 
 -- The weakest keys: accuracy below 97% over at least 10 attempts, worst

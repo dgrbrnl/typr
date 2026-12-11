@@ -45,8 +45,8 @@ function M.topic()
   if S.review_hit then
     line[#line + 1] = { "  ↻ review", "ExYellow" }
   end
-  if vim.g.typr_level then
-    line[#line + 1] = { "  (" .. vim.g.typr_level .. " only)", "CommentFg" }
+  if state.config.mode ~= "passage" then
+    line[#line + 1] = { "  (" .. require("typr.plus.grammar").level_label() .. ")", "CommentFg" }
   end
   local note = state.config.mode ~= "passage" and require("typr.plus.grammar").note(s[3])
   if note and (state.config.mode == "phrases" or state.finished) then
@@ -223,6 +223,30 @@ function M.notes()
     end
   end
   local mode = S.state().config.mode
+  -- S: saying the sentence takes rows 2 and 3
+  if S.speaking or S.spoken then
+    local sp = S.spoken
+    if S.speaking == "recording" then
+      out[2] = { { "● recording · say the sentence", "ExRed" }, { " · S to stop", "CommentFg" } }
+    elseif S.speaking then
+      out[2] = { { "writing down what you said…", "CommentFg" } }
+    elseif sp.err then
+      out[2] = { { sp.err, "ExYellow" } }
+    else
+      out[2] = sp.right == sp.total and { { ("said all %d words ✓"):format(sp.total), "ExGreen" } }
+        or { { ("said %d/%d"):format(sp.right, sp.total), "ExYellow" }, { " · again: ", "CommentFg" } }
+      for i = 1, math.min(#sp.missed, 4) do
+        out[2][#out[2] + 1] = { sp.missed[i] .. " ", "ExRed" }
+      end
+      local room = S.state().w_with_pad - 30
+      local heard = sp.heard
+      if vim.api.nvim_strwidth(heard) > room then
+        heard = vim.fn.strcharpart(heard, 0, room - 1) .. "…"
+      end
+      out[3] = { { "heard: ", "CommentFg" }, { heard, "ExBlue" } }
+    end
+    return out
+  end
   if res.gaps and res.gaps[2] > 0 then
     local ok_, all = res.gaps[1], res.gaps[2]
     out[2] = ok_ == all and { { "every gap right ✓", "ExGreen" } }
@@ -250,10 +274,17 @@ function M.notes()
     third = { { "pace ↑ " .. res.raised, "ExYellow" } }
   elseif res.outlier then
     third = { { "not recorded (over 300 wpm)", "CommentFg" } }
+  elseif res.level_moved then
+    local lvl = require("typr.plus.grammar").data().level
+    third = res.level_moved == "up" and { { "level up: " .. lvl .. " ↑", "ExGreen" } }
+      or { { "back to " .. lvl .. " for now", "ExYellow" } }
   elseif (res.reviews or 0) > 0 then
     third = { { "↻ back for review soon", "ExYellow" } }
+  elseif S.state().stats.accuracy and S.state().stats.accuracy < 95 and mode ~= "gaps" and mode ~= "dictation" then
+    -- speed only grows on accurate typing
+    third = { { "accuracy first: ", "ExYellow" }, { "slow down until 95%+", "CommentFg" } }
   elseif topic_modes[mode] and mode ~= "passage" then
-    third = { { "now say it aloud", "ExBlue" }, { " · a hear · A slow", "CommentFg" } }
+    third = { { "now say it aloud: ", "ExBlue" }, { "S", "ExBlue" }, { " checks you · a hear", "CommentFg" } }
   end
   out[3] = third
   return out
@@ -346,7 +377,7 @@ function M.mappings()
     key(line, "x", "fix " .. math.min(#S.missed_words, 8))
   end
   if state.finished and topic_modes[state.config.mode] then
-    key(line, "a", "hear")
+    key(line, "S", "say")
   end
   key(line, "q", "quit")
   line[#line + 1] = { "_pad_" }

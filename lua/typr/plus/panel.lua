@@ -99,6 +99,35 @@ function M.render()
   }
   b.line()
 
+  -- this week against the one before; typing outside the tests
+  local wk, prev = stats.week(0), stats.week(7)
+  if wk.tests > 0 then
+    local segs = {
+      { "  This week      ", "Comment" },
+      { ("%d days · %d tests · %d wpm"):format(wk.days, wk.tests, wk.wpm) },
+    }
+    if prev.wpm then
+      local diff = wk.wpm - prev.wpm
+      segs[#segs + 1] = {
+        (" (%s%d)"):format(diff >= 0 and "+" or "", diff),
+        diff >= 0 and "DiagnosticOk" or "DiagnosticWarn",
+      }
+    end
+    if wk.acc then
+      segs[#segs + 1] = { (" · %d%% accuracy"):format(wk.acc), wk.acc >= 95 and "DiagnosticOk" or "DiagnosticWarn" }
+    end
+    b.line(segs)
+  end
+  local real, real_chars = stats.real_wpm(7)
+  local recent_tests = wk.wpm or prev.wpm
+  b.line {
+    { "  Real typing    ", "Comment" },
+    real and { ("%d wpm in your own writing"):format(real) }
+      or { ("not enough yet (%d of 500 characters)"):format(real_chars or 0), "Comment" },
+    { (real and recent_tests) and (" · tests %d"):format(recent_tests) or "", "Comment" },
+  }
+  b.line()
+
   -- grammar: points practised, sentences due for review, the weakest points,
   -- the daily plan
   local grammar = require "typr.plus.grammar"
@@ -110,7 +139,7 @@ function M.render()
   local due = #grammar.due()
   b.line {
     { "  Grammar        ", "Comment" },
-    { ("%d of %d points practised"):format(#ranked, vim.tbl_count(all_topics)) },
+    { ("%d of %d points practised · %s"):format(#ranked, vim.tbl_count(all_topics), grammar.level_label()) },
     { due > 0 and (" · %d due for review"):format(due) or "", "DiagnosticWarn" },
   }
   if #ranked > 0 then
@@ -120,6 +149,33 @@ function M.render()
       local pct = math.floor(grammar.score(t) * 100 + 0.5)
       segs[#segs + 1] = { topic, pct < 80 and "DiagnosticError" or pct < 95 and "DiagnosticWarn" or "DiagnosticOk" }
       segs[#segs + 1] = { (" %d%%   "):format(pct), "Comment" }
+    end
+    b.line(segs)
+  end
+  -- written (compose) and spoken (speak) this week; words to practise saying
+  local gd = grammar.data()
+  local wr = grammar.sum_days(gd.written, 0, 7, { "n", "clean", "used" })
+  local sp = grammar.sum_days(gd.spoken, 0, 7, { "n", "words", "right" })
+  b.line {
+    { "  Written        ", "Comment" },
+    { ("%d sentences this week"):format(wr.n) },
+    { wr.n > 0 and (" · %d without mistakes"):format(wr.clean) or " (<Leader>ze)", "Comment" },
+  }
+  b.line {
+    { "  Spoken         ", "Comment" },
+    { ("%d sentences this week"):format(sp.n) },
+    {
+      sp.words > 0 and (" · %d%% of the words heard right"):format(math.floor(sp.right / sp.words * 100 + 0.5))
+        or " (S after a sentence)",
+      "Comment",
+    },
+  }
+  local hard = grammar.hard_words(5)
+  if #hard > 0 then
+    local segs = { { "  Say again      ", "Comment" } }
+    for _, h in ipairs(hard) do
+      segs[#segs + 1] = { h[1], "DiagnosticWarn" }
+      segs[#segs + 1] = { (" ×%d   "):format(h[2]), "Comment" }
     end
     b.line(segs)
   end

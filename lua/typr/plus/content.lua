@@ -42,6 +42,7 @@ M.catalog = {
   { name = "writing", mode = "writing", desc = "sentences from your own Markdown notes" },
   { name = "warmup", mode = "warmup", desc = "3 sentences, a code line, 30 s of sentences" },
   { name = "daily", mode = "daily", desc = "today's plan: drill, weakest grammar, dictation, paragraph" },
+  { name = "write", mode = "write", desc = "write your own sentence, checked by LanguageTool" },
 }
 M.names = {}
 for _, t in ipairs(M.catalog) do
@@ -108,10 +109,11 @@ end
 
 -- 8 random candidates, one drawn with weight 1 + 2 x score: leans on the
 -- focus and still varies.
--- The sentences the level filter allows (vim.g.typr_level: B1, B2, C1;
--- nil: all). Entries are { text, level, topic }.
+-- The sentences the level allows (vim.g.typr_level: "auto" moves with
+-- your results, B1 / B2 / C1 fixed, "all"; lua/typr/plus/grammar.lua).
+-- Entries are { text, level, topic }.
 local function allowed(sentences)
-  local level = vim.g.typr_level
+  local level = require("typr.plus.grammar").level()
   if not level then
     return sentences
   end

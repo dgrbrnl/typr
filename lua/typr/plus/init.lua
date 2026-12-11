@@ -175,6 +175,9 @@ function M.defaults()
   if vim.g.typr_weak_keys == nil then
     vim.g.typr_weak_keys = true
   end
+  if vim.g.typr_level == nil then
+    vim.g.typr_level = "auto"
+  end
   vim.api.nvim_set_hl(0, "TyprGap", { link = "DiagnosticWarn", default = true })
 end
 
@@ -193,6 +196,10 @@ function M.on_reset(state)
   state.clock_started = false
   S.miss.total, S.miss.by, S.miss.at = 0, {}, {}
   S.revealed, S.done, S.missed_words, S.say_slow, S.last_wrong = false, {}, {}, nil, nil
+  S.spoken = nil
+  if S.speaking then
+    require("typr.plus.speak").stop()
+  end
   voice.stop()
   S.acc = S.new_acc()
   S.clock_t0, S.final, S.time_up, S.pace_raised = nil, false, false, nil
@@ -258,8 +265,13 @@ function M.after_save(state)
   res.steady = S.steadiness(res.speeds)
   -- the grammar record: each sentence typed to the end, and review boxes
   local gaps, gaps_ok, reviews = 0, 0, 0
+  local mode = state.config.mode
   for _, d in ipairs(S.done) do
     grammar.record(d.entry, d)
+    -- gaps and dictation move the auto level
+    if mode == "gaps" or mode == "dictation" then
+      res.level_moved = grammar.level_result(d.entry[2], not d.wrong) or res.level_moved
+    end
     gaps, gaps_ok = gaps + d.gaps, gaps_ok + d.gaps_ok
     if d.wrong then
       reviews = reviews + 1
@@ -387,7 +399,7 @@ local function routine(kind, steps)
     i = 1,
     results = {},
     saved = { mode = state.config.mode, duration = vim.g.typr_duration, lines = state.linecount },
-    topic = kind == "daily" and grammar.weakest(vim.g.typr_level) or nil,
+    topic = kind == "daily" and grammar.weakest(grammar.level()) or nil,
   }
   apply_step(state, steps[1])
   M.next_test { retry = true }
@@ -399,6 +411,38 @@ end
 
 function M.daily()
   routine("daily", vim.g.typr_daily or M.daily_steps)
+end
+
+-- S after a sentence: say it; whisper writes down what it heard, and the
+-- words heard right show under the result. S again stops the recording.
+function M.speak()
+  local state, speak = require "typr.state", require "typr.plus.speak"
+  if speak.recording() then
+    return speak.stop()
+  end
+  if not state.finished or not state.default_lines then
+    return vim.notify("typr: finish the sentence first, then S to say it", vim.log.levels.INFO)
+  end
+  voice.stop() -- (not recording the computer's own voice)
+  S.spoken, S.speaking = nil, "recording"
+  S.redraw "stats"
+  S.redraw "mappings"
+  speak.start(table.concat(state.default_lines), function(r)
+    S.spoken, S.speaking = r, nil
+    if r.total then
+      grammar.record_spoken(r.right, r.total, r.missed)
+      stats.save()
+    end
+    S.redraw "stats"
+    S.redraw "mappings"
+  end, function(phase)
+    S.speaking = phase
+    S.redraw "stats"
+  end)
+end
+
+function M.write()
+  require("typr.plus.compose").open()
 end
 
 -- x: type the words missed in the test just done, 3 times each.
@@ -437,10 +481,13 @@ function M.start(kind, seconds)
   end
   local state, api = require "typr.state", require "typr.api"
   local open = state.buf and vim.api.nvim_buf_is_valid(state.buf)
-  if S.routine and mode ~= "warmup" and mode ~= "daily" then
+  if S.routine and mode ~= "warmup" and mode ~= "daily" and mode ~= "write" then
     S.routine, S.force_topic = nil, nil -- another test type ends a warm-up
   end
   S.replay = nil
+  if mode == "write" then
+    return M.write()
+  end
   if mode == "warmup" or mode == "daily" then
     if not open then
       state.linecount = 1
@@ -477,8 +524,9 @@ M.help_lines = {
   { "", "Esc  leave insert mode to use the keys below" },
   { "Type", "p  sentences/gaps/dictation/words/drill/code    m  every type (menu)" },
   { "", "D  daily plan    W  warm-up    l  one text / 15 / 30 / 60 s    1 3 6 9  lines" },
-  { "Learn", "a  hear it    A  slowly    v  read aloud after each sentence on/off" },
+  { "Learn", "a  hear it    A  slowly    S  say it (whisper checks)    v  voice on/off" },
   { "", "x  retype the words you missed    C-s  (typing) hear again, slower" },
+  { "", "<Leader>ze / :TyprTest write  write your own sentence (LanguageTool)" },
   { "Words", "n  numbers    c  capitals    s  symbols" },
   { "Code", "f  language    >  indentation" },
   { "Help", "e  stop on error    t  pace caret on/off    T  auto / fixed pace" },
@@ -731,20 +779,13 @@ function M.keys(buf)
     header()
   end, "Weak-key focus (sentences)")
   map("g", function()
-    local levels, cur = { "B1", "B2", "C1" }, vim.g.typr_level
-    local nxt = levels[1]
-    for i, l in ipairs(levels) do
-      if l == cur then
-        nxt = levels[i + 1]
-      end -- after C1: all
-    end
-    vim.g.typr_level = nxt
+    vim.g.typr_level = grammar.next_level_setting()
     if state.config.mode == "phrases" then
       M.next_test()
     else
       S.redraw "topic"
     end
-  end, "Sentences: level all / B1 / B2 / C1")
+  end, "Sentences: level auto / B1 / B2 / C1 / all")
   map("t", function()
     pace.toggle()
     repace()
@@ -776,6 +817,7 @@ function M.keys(buf)
   map("W", M.warmup, "Warm-up routine (again: stop)")
   map("D", M.daily, "Daily plan (again: stop)")
   map("x", M.replay, "Retype the words you missed")
+  map("S", M.speak, "Say the sentence (S again: stop)")
   map("a", function()
     M.say()
   end, "Hear the text")

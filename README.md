@@ -35,7 +35,7 @@ how to disable it for that filetype which you can read using the buffer-scoped o
 
 Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
 
-- **Test types**: sentences (the default: 418 grammar sentences from B1 to
+- **Test types**: sentences (the default: 628 grammar sentences from B1 to
   C1, each tagged with its level and grammar point, shown above the text;
   `g` picks a level), words (10 of the 1,000 most common), drill (words packed with your
   weakest keys and slowest letter pairs), code (lines or blocks from the git
@@ -57,6 +57,17 @@ Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
     after 1, 3 and 7 days;
   - `:TyprProgress` lists the grammar points practised, the weakest ones and
     how many sentences are due.
+  - **level** (`g`): auto (default) starts at B1 and moves up after 15+
+    gap / dictation sentences at 85%+, down under 50%; or B1 / B2 / C1 / all;
+  - **say it** (`S` after a sentence): your voice is recorded (ffmpeg),
+    written down by whisper.cpp on your machine and compared word by word;
+    the words heard as something else are kept to practise
+    (`brew install whisper-cpp`, model `~/.local/share/whisper/ggml-base.en.bin`);
+  - **write** (`:TyprTest write`): a grammar point and a subject; you write
+    your own sentence and `C-s` checks it with LanguageTool (a local server,
+    `brew install languagetool`) plus checks for learner mistakes it misses
+    (used to + -ing, wish + would have, present perfect + yesterday …);
+    problems are underlined with the fix.
 - **Missed words** (`x` after a test): the words you got wrong, 3 times each.
 - **Daily plan** (`D`, `:TyprTest daily`, about 5 minutes): a drill, your
   weakest grammar point (sentences, then gaps), dictation, a paragraph, 30 s
@@ -70,13 +81,17 @@ Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
   speed per word, steadiness (how even it was), a keyboard of the misses,
   slowest pairs.
 - **Warm-up** (`W`), **daily goal and streak**, **`:TyprProgress`** (per-mode
-  stats, 3-week trend, weakest keys, slowest pairs, all-time misses).
+  stats and steadiness, 3-week trend, this week against the last, your typing
+  speed outside the tests (`typr_real_file`, written by a tracker in your
+  config), grammar, written and spoken sentences, weakest keys, slowest
+  pairs, all-time misses). Results under 95% accuracy say "accuracy first".
 - `?` in the test window lists every key.
 
 Switches are globals: `typr_pace_wpm` ("auto", a number, 0), `typr_stop_on_error`,
 `typr_capitals`, `typr_weak_keys`, `typr_level`, `typr_duration`, `typr_daily_goal`,
 `typr_pace_min_accuracy`, `typr_code_dirs`, `typr_code_lang`, `typr_code_indent`,
-`typr_warmup`, `typr_daily`, `typr_ghost`, `typr_voice` (false: no reading
+`typr_warmup`, `typr_daily`, `typr_ghost`, `typr_mic`, `typr_whisper_model`,
+`typr_languagetool_url` / `_port` / `_lang`, `typr_voice` (false: no reading
 aloud after a sentence), `typr_voice_name`, `typr_say` (a function(text, slow)
 that speaks instead). Stats per mode and the grammar record:
 `stdpath("data")/typr_plus.json`.

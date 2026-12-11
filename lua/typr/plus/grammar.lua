@@ -6,6 +6,12 @@
 --   review    sentences you got wrong come back: the same session (after 5
 --             others), then 1, 3, 7 days later while you get them right
 --   weakest   the grammar point to practise next (never tried first)
+--   level     vim.g.typr_level "auto" (default): starts at B1, up a level
+--             after 15+ gaps / dictation sentences at 85%+ right, down
+--             after 10+ under 50%; "B1" / "B2" / "C1" fixed, "all" any
+--   written   sentences you wrote (lua/typr/plus/compose.lua) and spoken
+--             (lua/typr/plus/speak.lua): counts, and the words you said
+--             that were heard as something else
 -- Saved in typr_plus.json (lua/typr/plus/stats.lua) under "grammar".
 local M = {}
 
@@ -13,6 +19,10 @@ M.review_share = 0.4 -- chance a due sentence is picked when there is one
 M.review_gap = 5 -- a sentence back for review waits at least 5 other texts
 M.intervals = { 1, 3, 7 } -- days before boxes 2, 3, 4; right in box 4: done
 M.max_gaps = 3
+M.levels = { "B1", "B2", "C1" }
+M.promote = { min = 15, share = 0.85 } -- last results at a level to go up
+M.demote = { min = 10, share = 0.5 } -- and to go down
+M.window = 20
 
 local function data()
   return require "typr.constants.grammar"
@@ -128,6 +138,11 @@ local function g()
   d.grammar.topics = d.grammar.topics or vim.empty_dict()
   d.grammar.review = d.grammar.review or vim.empty_dict()
   d.grammar.plans = d.grammar.plans or vim.empty_dict()
+  d.grammar.level = d.grammar.level or "B1"
+  d.grammar.by_level = d.grammar.by_level or vim.empty_dict()
+  d.grammar.written = d.grammar.written or vim.empty_dict()
+  d.grammar.spoken = d.grammar.spoken or vim.empty_dict()
+  d.grammar.sounds = d.grammar.sounds or vim.empty_dict()
   return d.grammar
 end
 M.data = g
@@ -155,6 +170,130 @@ function M.record(entry, r)
       rv.due = os.date("%Y-%m-%d", os.time() + M.intervals[rv.box - 1] * 86400)
     end
   end
+end
+
+-- The level the sentences are drawn from: B1 / B2 / C1, or nil (all).
+function M.level()
+  local l = vim.g.typr_level
+  if l == nil or l == "auto" then
+    return g().level
+  end
+  if l == "all" then
+    return nil
+  end
+  return l
+end
+
+-- How the level setting reads: "auto B2", "B1 only", "all levels".
+function M.level_label()
+  local l = vim.g.typr_level
+  if l == nil or l == "auto" then
+    return "auto " .. g().level
+  end
+  return l == "all" and "all levels" or (l .. " only")
+end
+
+-- g: auto → B1 → B2 → C1 → all → auto.
+function M.next_level_setting()
+  local order = { "auto", "B1", "B2", "C1", "all" }
+  local cur = vim.g.typr_level or "auto"
+  for i, l in ipairs(order) do
+    if l == cur then
+      return order[i % #order + 1]
+    end
+  end
+  return "auto"
+end
+
+-- A gaps / dictation sentence at a level, right or not. In auto mode the
+-- level moves: returns "up" / "down" when it did.
+function M.level_result(level, ok)
+  local gd = g()
+  local list = gd.by_level[level] or {}
+  list[#list + 1] = ok and 1 or 0
+  while #list > M.window do
+    table.remove(list, 1)
+  end
+  gd.by_level[level] = list
+  local l = vim.g.typr_level
+  if not (l == nil or l == "auto") or level ~= gd.level then
+    return nil
+  end
+  local sum = 0
+  for _, v in ipairs(list) do
+    sum = sum + v
+  end
+  local share = sum / #list
+  local i = vim.tbl_contains(M.levels, gd.level) and ({ B1 = 1, B2 = 2, C1 = 3 })[gd.level] or 1
+  if #list >= M.promote.min and share >= M.promote.share and i < #M.levels then
+    gd.level = M.levels[i + 1]
+    gd.by_level[gd.level] = {}
+    return "up"
+  end
+  if #list >= M.demote.min and share < M.demote.share and i > 1 then
+    gd.level = M.levels[i - 1]
+    gd.by_level[level] = {}
+    return "down"
+  end
+end
+
+-- A sentence you wrote (compose): its grammar point, whether it used the
+-- point's words, how many problems LanguageTool found.
+function M.record_written(topic, r)
+  local w = g().written
+  local day = today()
+  local d = w[day] or { n = 0, clean = 0, used = 0 }
+  d.n = d.n + 1
+  d.clean = d.clean + ((r.problems or 0) == 0 and 1 or 0)
+  d.used = d.used + (r.used and 1 or 0)
+  w[day] = d
+  local t = g().topics[topic] or { n = 0, ok = 0, gaps = 0, gaps_ok = 0 }
+  t.written = (t.written or 0) + 1
+  t.written_ok = (t.written_ok or 0) + (((r.problems or 0) == 0 and r.used) and 1 or 0)
+  g().topics[topic] = t
+end
+
+-- A sentence you said (speak): words heard right of all, and the words
+-- heard as something else (to practise saying).
+function M.record_spoken(right, total, missed)
+  local sp = g().spoken
+  local day = today()
+  local d = sp[day] or { n = 0, words = 0, right = 0 }
+  d.n, d.words, d.right = d.n + 1, d.words + total, d.right + right
+  sp[day] = d
+  local sounds = g().sounds
+  for _, w in ipairs(missed or {}) do
+    sounds[w] = (sounds[w] or 0) + 1
+  end
+end
+
+-- The words most often heard wrong, most first.
+function M.hard_words(n)
+  local list = {}
+  for w, c in pairs(g().sounds) do
+    list[#list + 1] = { w, c }
+  end
+  table.sort(list, function(a, b)
+    return a[2] > b[2] or (a[2] == b[2] and a[1] < b[1])
+  end)
+  return vim.list_slice(list, 1, n or 5)
+end
+
+-- Sums over the days of a per-day table from `from` days ago, n days.
+function M.sum_days(tbl, from, n, keys)
+  local out = {}
+  for _, k in ipairs(keys) do
+    out[k] = 0
+  end
+  for i = from, from + n - 1 do
+    local d = tbl[os.date("%Y-%m-%d", os.time() - i * 86400)]
+    if d then
+      for _, k in ipairs(keys) do
+        out[k] = out[k] + (d[k] or 0)
+      end
+    end
+  end
+  return out
 end
 
 -- How well a grammar point goes, 0 to 1: the gap letters typed right, or

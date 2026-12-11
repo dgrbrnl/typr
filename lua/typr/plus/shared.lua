@@ -31,6 +31,8 @@ M.done = {} -- sentences typed to the end this test: { entry, wrong, gaps, gaps_
 M.missed_words = {} -- words with a mistake this test, in order, each once
 M.force_topic = nil -- the daily plan: sentences of this grammar point only
 M.review_hit = false -- the sentence on screen came back for review
+M.spoken = nil -- S after a test: { heard, right, total, missed } or { err }
+M.speaking = nil -- "recording" / "writing" while S is at work
 
 function M.state()
   return require "typr.state"
