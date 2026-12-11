@@ -440,7 +440,8 @@ M.fade = fade
 function M.rec_label()
   local speak = require "typr.plus.speak"
   local secs = speak.rec_started and math.floor((vim.uv.now() - speak.rec_started) / 1000) or 0
-  return ("%s REC %d:%02d"):format(S.rec_blink and "○" or "●", math.floor(secs / 60), secs % 60)
+  local mic = vim.fn.has "mac" == 1 and ("  · " .. speak.mic()) or ""
+  return ("%s REC %d:%02d%s"):format(S.rec_blink and "○" or "●", math.floor(secs / 60), secs % 60, mic)
 end
 
 -- The action box: what to do now, large, in the place of the result box

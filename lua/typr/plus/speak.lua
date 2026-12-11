@@ -208,13 +208,114 @@ function M.done_speaking(levels)
   return "done"
 end
 
+-- The microphone (macOS): vim.g.typr_mic (a name or an index), else the
+-- best input found: an audio interface or USB mic first; never a Bluetooth
+-- headset (macOS makes it the default input when it connects, and recording
+-- from it switches it to call quality and back: no voice in the recording,
+-- breaks in the playback), a phone (Continuity) or a virtual device. The
+-- system default only when nothing else is there.
+local good = {
+  "scarlett",
+  "focusrite",
+  "usb",
+  "interface",
+  "rode",
+  "shure",
+  "audio%-technica",
+  "motu",
+  "presonus",
+  "behringer",
+  "apogee",
+  "steinberg",
+  "universal audio",
+  "audient",
+  "ssl",
+  "yeti",
+  "elgato",
+  "zoom",
+}
+local bad = {
+  "iphone",
+  "ipad",
+  "teams",
+  "loopback",
+  "blackhole",
+  "soundflower",
+  "zoomaudio",
+  "airpods",
+  "beats",
+  "bluetooth",
+  "headset",
+  "hands%-free",
+  "bose",
+  "sony",
+  "jabra",
+  "virtual",
+  "aggregate",
+}
+
+function M.inputs()
+  if M._inputs then
+    return M._inputs
+  end
+  local out = vim.fn.systemlist { "ffmpeg", "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", "" }
+  local list, audio = {}, false
+  for _, l in ipairs(out) do
+    if l:find("audio devices", 1, true) then
+      audio = true
+    elseif audio then
+      local idx, name, rest = l:match "%] %[(%d+)%] (.-)%s%s+%[uid:(.-)%]"
+      if not idx then
+        idx, name = l:match "%] %[(%d+)%] (.+)$"
+        rest = ""
+      end
+      if idx then
+        list[#list + 1] = { index = tonumber(idx), name = vim.trim(name), uid = rest or "" }
+      end
+    end
+  end
+  M._inputs = list
+  return list
+end
+
+function M.mic()
+  if vim.g.typr_mic ~= nil then
+    return tostring(vim.g.typr_mic)
+  end
+  if M._mic then
+    return M._mic
+  end
+  local best, best_score = nil, -math.huge
+  for _, d in ipairs(M.inputs()) do
+    local name, score = d.name:lower(), 0
+    for _, g in ipairs(good) do
+      if name:find(g) then
+        score = score + 10
+      end
+    end
+    for _, b in ipairs(bad) do
+      if name:find(b) then
+        score = score - 20
+      end
+    end
+    -- a Bluetooth device's uid is its hardware address: 0C-53-B7-AA-FB-9B:input
+    if d.uid:match "^%x%x%-%x%x%-%x%x%-%x%x%-%x%x%-%x%x" then
+      score = score - 20
+    end
+    if score > best_score then
+      best, best_score = d, score
+    end
+  end
+  M._mic = (best and best_score >= 0) and best.name or "default"
+  return M._mic
+end
+
 -- rate 48000 (default): 24-bit, the full quality a condenser gives; 16000:
 -- 16-bit (:TyprNoise reads the samples itself).
 local function record_cmd(path, seconds, rate)
   rate = rate or 48000
-  local mic = vim.g.typr_mic
-  local input = vim.fn.has "mac" == 1 and { "-f", "avfoundation", "-i", ":" .. tostring(mic or "default") }
-    or { "-f", "pulse", "-i", tostring(mic or "default") }
+  local input = vim.fn.has "mac" == 1 and { "-f", "avfoundation", "-i", ":" .. M.mic() }
+    or { "-f", "pulse", "-i", tostring(vim.g.typr_mic or "default") }
   local cmd = { "ffmpeg", "-hide_banner", "-loglevel", "error" }
   vim.list_extend(cmd, input)
   vim.list_extend(cmd, {
@@ -291,7 +392,8 @@ function M.start(expected, on_done, on_phase)
         return finish(nil, "nothing recorded (microphone allowed for the terminal?)")
       end
       if r.silent then
-        return finish(nil, "didn't hear you: speak a little louder or closer")
+        local mic = vim.fn.has "mac" == 1 and (" (mic: " .. M.mic() .. ")") or ""
+        return finish(nil, "didn't hear you" .. mic .. ": louder or closer")
       end
       if on_phase then
         on_phase "writing"

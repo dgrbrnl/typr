@@ -1322,6 +1322,27 @@ lib.run(function()
     end)
     lib.check("player: afplay when asked (no mpv started)", up == false and sp_mod.mpv.proc == nil)
     vim.g.typr_player = nil
+    -- the mic: the interface, not the Bluetooth headset macOS made the default
+    local inputs_was, mic_was = sp_mod._inputs, sp_mod._mic
+    sp_mod._inputs = {
+      { index = 0, name = "E’s Beats Studio Pro", uid = "0C-53-B7-AA-FB-9B:input" },
+      { index = 1, name = "Edgar’s iPhone Microphone", uid = "999AC166-17FD-4B1D-AB62-979200000003" },
+      { index = 2, name = "Scarlett 4i4 USB", uid = "AppleUSBAudioEngine:Focusrite:Scarlett 4i4 USB:D8RX:1,2" },
+      { index = 3, name = "Microsoft Teams Audio", uid = "MSLoopbackDriverDevice_UID" },
+    }
+    sp_mod._mic = nil
+    lib.check(
+      "mic: the interface, not the headset / phone / virtual device",
+      sp_mod.mic() == "Scarlett 4i4 USB",
+      sp_mod.mic()
+    )
+    sp_mod._inputs = { { index = 0, name = "AirPods Pro", uid = "AA-BB-CC-DD-EE-FF:input" } }
+    sp_mod._mic = nil
+    lib.check("mic: only a headset → the system default", sp_mod.mic() == "default", sp_mod.mic())
+    vim.g.typr_mic = "MacBook Pro Microphone"
+    lib.check("mic: typr_mic wins", sp_mod.mic() == "MacBook Pro Microphone")
+    vim.g.typr_mic = nil
+    sp_mod._inputs, sp_mod._mic = inputs_was, mic_was
     -- fan tones: a 120 Hz hum with a 240 Hz harmonic is found, plain noise is not
     math.randomseed(7)
     local hum, noise = {}, {}
@@ -1525,7 +1546,11 @@ lib.run(function()
     spx.rec_blink = false
     local lab = ui4.rec_label()
     spx.rec_blink = true
-    lib.check("REC: dot and time", lab == "● REC 0:03" and ui4.rec_label() == "○ REC 0:03", lab)
+    lib.check(
+      "REC: dot and time",
+      vim.startswith(lab, "● REC 0:03") and vim.startswith(ui4.rec_label(), "○ REC 0:03"),
+      lab
+    )
     -- the action box while recording; ⏎ stops the recording
     local cl4 = state.default_lines[1]
     vim.api.nvim_feedkeys("i" .. cl4, "tx", false)
