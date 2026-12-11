@@ -519,7 +519,7 @@ function M.mappings()
     right[#right + 1] = { (" · %d-day streak"):format(streak), "CommentFg" }
   end
   -- the streak goes first when the keys need the room
-  local function width(chunks)
+  local function chunks_width(chunks)
     local w = 0
     for _, ch in ipairs(chunks) do
       if ch[1] ~= "_pad_" then
@@ -528,7 +528,7 @@ function M.mappings()
     end
     return w
   end
-  if width(line) + width(right) > state.w_with_pad and #right > 1 then
+  if chunks_width(line) + chunks_width(right) > state.w_with_pad and #right > 1 then
     right[#right] = nil
   end
   vim.list_extend(line, right)
