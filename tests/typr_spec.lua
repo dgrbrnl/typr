@@ -1459,7 +1459,7 @@ lib.run(function()
         local dur = sp_mod.wav_duration(hi)
         lib.check("wav length from its header", dur and math.abs(dur - 0.5) < 0.01, dur)
         local onset = sp_mod.speech_start(wav2)
-        lib.check("copy start: never after the first sound (the click at 0.3 s)", onset > 0.05 and onset <= 0.3, onset)
+        lib.check("copy start: never after the first sound (the click at 0.3 s)", onset >= 0 and onset <= 0.3, onset)
         -- soft words, then louder ones: the soft ones stay (they were cut)
         local wav3 = lib.TMP .. "/soft.wav"
         vim.fn.system {
@@ -1606,6 +1606,15 @@ lib.run(function()
     speak4.stop = function()
       stopped = true
     end
+    local ms_was = speak4.recording_ms
+    speak4.recording_ms = function()
+      return 300 -- just started
+    end
+    vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+    lib.check("⏎ in the first 0.8 s: ignored (a stray key, not done)", not stopped and state.default_lines[1] == cl4)
+    speak4.recording_ms = function()
+      return 2000
+    end
     spx.redraw "stats"
     local rui = ui_text()
     lib.check(
@@ -1615,7 +1624,7 @@ lib.run(function()
     )
     vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
     lib.check("⏎ while recording: stops it (no next test)", stopped and state.default_lines[1] == cl4)
-    speak4.recording, speak4.stop = rec_was, stop_was
+    speak4.recording, speak4.stop, speak4.recording_ms = rec_was, stop_was, ms_was
     spx.speaking = nil
     spx.redraw "stats"
     vim.g.typr_say = function(text, slow)

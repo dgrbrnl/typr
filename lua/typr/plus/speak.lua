@@ -407,7 +407,26 @@ end
 -- Start recording expected being said; on_done({ heard, right, total,
 -- missed } or { err }) once it is written down; on_phase("writing") when
 -- the recording is over and whisper is at work.
-function M.start(expected, on_done, on_phase)
+-- A recording attempt that failed at once (the device not ready, a key
+-- that stopped it): written to stdpath("log")/typr-record.log.
+local function log_attempt(what, lines)
+  local f = io.open(vim.fn.stdpath "log" .. "/typr-record.log", "a")
+  if f then
+    f:write(os.date "%Y-%m-%d %H:%M:%S", "  ", what, "\n")
+    for _, l in ipairs(lines or {}) do
+      f:write("    ", l, "\n")
+    end
+    f:close()
+  end
+end
+
+-- How long the recording going on has run (ms), or nil.
+function M.recording_ms()
+  return rec and rec.started and (vim.uv.now() - rec.started) or nil
+end
+
+function M.start(expected, on_done, on_phase, attempt)
+  attempt = attempt or 1
   if rec then
     return M.stop()
   end
@@ -423,8 +442,9 @@ function M.start(expected, on_done, on_phase)
   -- the limit, if it never hears you stop: slow speech plus a margin
   local seconds = math.max(5, math.ceil(#M.words(expected) / 2.2 + 3))
   local path = vim.fn.tempname() .. ".wav"
-  rec = { expected = expected, on_done = on_done, path = path }
+  rec = { expected = expected, on_done = on_done, path = path, started = vim.uv.now() }
   local r = rec
+  local errlines = {}
   -- stop by itself once you are done speaking (S still stops it any time)
   M.player_start() -- (warm, for the replay)
   local levels, pending = {}, ""
@@ -439,6 +459,8 @@ function M.start(expected, on_done, on_phase)
       local v = tonumber(line:match "RMS_level=([%-%d%.]+)")
       if v then
         levels[#levels + 1] = math.max(v, -100)
+      elseif not line:match "^frame:" and not line:match "^pts" and line ~= "" and #errlines < 10 then
+        errlines[#errlines + 1] = line -- (ffmpeg's own messages)
       end
     end
     pending = pending:match "[^\n]*$"
@@ -456,7 +478,18 @@ function M.start(expected, on_done, on_phase)
       end
       local st = vim.uv.fs_stat(path)
       if not st or st.size < 2000 then
-        return finish(nil, "nothing recorded (microphone allowed for the terminal?)")
+        -- failed at once (the device not ready yet, a stray key): once more
+        log_attempt(("attempt %d: %d bytes, mic %s"):format(attempt, st and st.size or 0, M.mic()), errlines)
+        if attempt < 2 then
+          rec = nil
+          os.remove(path)
+          return vim.defer_fn(function()
+            M.start(expected, on_done, on_phase, attempt + 1)
+          end, 400)
+        end
+        -- the first message is the specific one ("Audio device not found")
+        local why = errlines[1] and (": " .. vim.trim(errlines[1]:gsub("^%[[^%]]*%]%s*", "")):sub(1, 50)) or ""
+        return finish(nil, "nothing recorded" .. why .. " (log: :TyprRecordLog)")
       end
       if r.silent then
         local mic = vim.fn.has "mac" == 1 and (" (mic: " .. M.mic() .. ")") or ""

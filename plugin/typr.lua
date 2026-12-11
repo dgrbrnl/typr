@@ -33,3 +33,8 @@ end, {})
 vim.api.nvim_create_user_command("TyprNoise", function()
   require("typr.plus.speak").calibrate()
 end, {})
+
+-- what happened when a recording failed to start (typr-record.log)
+vim.api.nvim_create_user_command("TyprRecordLog", function()
+  vim.cmd.split(vim.fn.stdpath "log" .. "/typr-record.log")
+end, {})

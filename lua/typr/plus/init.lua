@@ -643,6 +643,10 @@ end
 function M.enter()
   local speak = require "typr.plus.speak"
   if speak.recording() then
+    -- (not in the first 0.8 s: a key meant for something else, not "done")
+    if (speak.recording_ms() or 0) < 800 then
+      return
+    end
     return speak.stop()
   end
   local c = S.coach
