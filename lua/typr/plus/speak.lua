@@ -128,7 +128,7 @@ end
 
 local function transcribe()
   local r = rec
-  local ok = pcall(vim.system, { "whisper-cli", "-m", M.model(), "-f", r.path, "-nt", "-np", "-l", "en" }, {
+  local ok = pcall(vim.system, { "whisper-cli", "-m", M.model(), "-f", r.path16 or r.path, "-nt", "-np", "-l", "en" }, {
     text = true,
   }, function(out)
     vim.schedule(function()
@@ -148,9 +148,12 @@ end
 -- over its hiss) every 0.1 s, on stderr while recording
 -- (lavfi.astats.Overall.RMS_level=-45.3): how the recording knows you have
 -- finished. The recording itself is written untouched (whisper hears it as is).
-M.level_filter = "[0:a]aresample=16000,asplit[rec][lv];[lv]highpass=f=200,lowpass=f=3800,"
-  .. "asetnsamples=1600,astats=metadata=1:reset=1,"
-  .. "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=/dev/stderr,anullsink"
+-- rate: the recording's (48000, or 16000 for :TyprNoise).
+function M.level_filter(rate)
+  return ("[0:a]asplit[a][b];[a]aresample=%d[rec];[b]aresample=16000,highpass=f=200,lowpass=f=3800,"):format(rate)
+    .. "asetnsamples=1600,astats=metadata=1:reset=1,"
+    .. "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=/dev/stderr,anullsink"
+end
 
 -- Done speaking? levels: dB every 0.1 s so far (the voice band). Relative
 -- to this recording, so any mic gain and fan work: the room is a low
@@ -205,54 +208,32 @@ function M.done_speaking(levels)
   return "done"
 end
 
-local function record_cmd(path, seconds)
+-- rate 48000 (default): 24-bit, the full quality a condenser gives; 16000:
+-- 16-bit (:TyprNoise reads the samples itself).
+local function record_cmd(path, seconds, rate)
+  rate = rate or 48000
   local mic = vim.g.typr_mic
-  if vim.fn.has "mac" == 1 then
-    return {
-      "ffmpeg",
-      "-hide_banner",
-      "-loglevel",
-      "error",
-      "-f",
-      "avfoundation",
-      "-i",
-      ":" .. tostring(mic or "default"),
-      "-filter_complex",
-      M.level_filter,
-      "-map",
-      "[rec]",
-      "-ac",
-      "1",
-      "-ar",
-      "16000",
-      "-t",
-      tostring(seconds),
-      "-y",
-      path,
-    }
-  end
-  return {
-    "ffmpeg",
-    "-hide_banner",
-    "-loglevel",
-    "error",
-    "-f",
-    "pulse",
-    "-i",
-    tostring(mic or "default"),
+  local input = vim.fn.has "mac" == 1 and { "-f", "avfoundation", "-i", ":" .. tostring(mic or "default") }
+    or { "-f", "pulse", "-i", tostring(mic or "default") }
+  local cmd = { "ffmpeg", "-hide_banner", "-loglevel", "error" }
+  vim.list_extend(cmd, input)
+  vim.list_extend(cmd, {
     "-filter_complex",
-    M.level_filter,
+    M.level_filter(rate),
     "-map",
     "[rec]",
     "-ac",
     "1",
     "-ar",
-    "16000",
+    tostring(rate),
+    "-c:a",
+    rate >= 48000 and "pcm_s24le" or "pcm_s16le",
     "-t",
     tostring(seconds),
     "-y",
     path,
-  }
+  })
+  return cmd
 end
 
 -- Start recording expected being said; on_done({ heard, right, total,
@@ -314,8 +295,15 @@ function M.start(expected, on_done, on_phase)
       if on_phase then
         on_phase "writing"
       end
-      M.prepare(path) -- (the playback copy, while whisper works)
-      transcribe()
+      -- whisper's 16 kHz copy, then whisper and the playback copy together
+      M.to16k(path, function(p16)
+        if rec ~= r then
+          return
+        end
+        r.path16 = p16
+        M.prepare(path)
+        transcribe()
+      end)
     end)
   end)
   if not ok then
@@ -380,34 +368,75 @@ local function filter_path(p)
   return (p:gsub("([\\:',%[%];])", "\\%1"))
 end
 
-function M.playback_filter()
+-- The podcast chain (playback only, at 48 kHz): everything up to the
+-- loudness step, which prepare() measures first (two-pass loudnorm).
+--   highpass 80 Hz      rumble (desk, traffic, the fan's hum)
+--   bandreject ...      the fan's own tones (:TyprNoise)
+--   loudnorm -23        an even level for RNNoise (trained on normal speech)
+--   arnndn mix 0.5      RNNoise for the fan, half strength: a quiet condenser
+--                       (NT1) needs little, and full strength sounds warbly
+--                       (vim.g.typr_rnnoise_mix)
+--   afftdn              what is left (vim.g.typr_denoise, 10 dB)
+--   equalizer -3 250    mud: a large condenser up close sounds boxy
+--   equalizer +2 4k     presence: clarity, the "radio voice"
+--   highshelf +1.5 10k  air (vim.g.typr_air = false when the Scarlett's Air
+--                       button already adds it)
+--   deesser             the NT1 is bright: softer s / sh
+--   acompressor 3:1     even words, the steady podcast sound
+--   agate 1.5:1         a gentle expander: the room lower between words
+--                       (never more than 12 dB; vim.g.typr_gate = false: off)
+-- vim.g.typr_denoise = false: none of it, only leveling.
+function M.podcast_chain()
   local nr = vim.g.typr_denoise
   local chain = {}
-  if nr ~= false then
-    chain[#chain + 1] = "highpass=f=80"
-    for _, f in ipairs(M.notches()) do
-      chain[#chain + 1] = ("bandreject=f=%d:t=h:w=%d"):format(f, math.max(6, math.floor(f / 25)))
-    end
-    chain[#chain + 1] = "loudnorm=I=-23:TP=-2:LRA=15"
-    local model = M.rnnoise_model()
-    if model then
-      chain[#chain + 1] = "aresample=48000"
-      -- (a quarter of the original kept: full strength can make a voice
-      -- sound warbly)
-      chain[#chain + 1] = "arnndn=m=" .. filter_path(model) .. ":mix=0.75"
-    end
-    chain[#chain + 1] = ("afftdn=nr=%d:nf=-60:tn=1"):format(tonumber(nr) or 12)
-    chain[#chain + 1] = "lowpass=f=7500"
-    if vim.g.typr_gate then
-      chain[#chain + 1] = "agate=threshold=0.015:ratio=2:attack=5:release=200"
-    end
+  if nr == false then
+    return chain
   end
-  chain[#chain + 1] = "loudnorm=I=-16:TP=-1.5:LRA=11"
-  -- (the quiet before your first word is cut by prepare(): atrim at
-  -- speech_start(); a "first sound" trim stopped at a breath or the key's
-  -- click and left a second of nothing before the sentence)
-  -- 0.15 s of silence first: the audio device switching from the mic to the
-  -- speakers can glitch for a moment (the Scarlett is both), on silence
+  chain[#chain + 1] = "highpass=f=80"
+  for _, f in ipairs(M.notches()) do
+    chain[#chain + 1] = ("bandreject=f=%d:t=h:w=%d"):format(f, math.max(6, math.floor(f / 25)))
+  end
+  chain[#chain + 1] = "loudnorm=I=-23:TP=-2:LRA=15"
+  chain[#chain + 1] = "aresample=48000"
+  local model = M.rnnoise_model()
+  if model then
+    chain[#chain + 1] = ("arnndn=m=%s:mix=%.2f"):format(filter_path(model), tonumber(vim.g.typr_rnnoise_mix) or 0.5)
+  end
+  chain[#chain + 1] = ("afftdn=nr=%d:nf=-60:tn=1"):format(tonumber(nr) or 10)
+  chain[#chain + 1] = "equalizer=f=250:t=q:w=1:g=-3"
+  chain[#chain + 1] = "equalizer=f=4000:t=q:w=1:g=2"
+  if vim.g.typr_air ~= false then
+    chain[#chain + 1] = "highshelf=f=10000:g=1.5"
+  end
+  chain[#chain + 1] = "deesser=i=0.4:m=0.5:f=0.5"
+  chain[#chain + 1] = "acompressor=threshold=-20dB:ratio=3:attack=10:release=150:makeup=2"
+  if vim.g.typr_gate ~= false then
+    chain[#chain + 1] = "agate=threshold=0.01:ratio=1.5:range=0.25:attack=10:release=250"
+  end
+  return chain
+end
+
+M.loudness = "I=-16:TP=-1.5:LRA=11" -- the podcast target (Apple, Spotify)
+
+-- The whole playback filter. measured: the first pass's loudnorm numbers
+-- (two-pass: linear, cleaner); without, one pass.
+function M.playback_filter(measured)
+  local chain = M.podcast_chain()
+  if measured then
+    chain[#chain + 1] = ("loudnorm=%s:measured_I=%s:measured_TP=%s:measured_LRA=%s:measured_thresh=%s:offset=%s:linear=true"):format(
+      M.loudness,
+      measured.input_i,
+      measured.input_tp,
+      measured.input_lra,
+      measured.input_thresh,
+      measured.target_offset
+    )
+  else
+    chain[#chain + 1] = "loudnorm=" .. M.loudness
+  end
+  chain[#chain + 1] = "alimiter=limit=0.84:level=false" -- -1.5 dBFS, never clipped
+  -- 0.15 s of silence first: the audio device switching from the mic to
+  -- the speakers can glitch for a moment (the Scarlett is both), on silence
   chain[#chain + 1] = "adelay=150:all=1"
   return table.concat(chain, ",")
 end
@@ -423,7 +452,23 @@ function M.read_pcm16(path)
   end
   local data = f:read "*a"
   f:close()
-  local pos = data:find("data", 13, true)
+  -- only 16-bit, 16 kHz, mono (whisper's copy, :TyprNoise): anything else
+  -- would read as noise
+  local fmt = data:find("fmt ", 12, true)
+  if not fmt then
+    return nil
+  end
+  local function u16(at)
+    local a, b = data:byte(at, at + 1)
+    return a + b * 256
+  end
+  local function u32(at)
+    return u16(at) + u16(at + 2) * 65536
+  end
+  if u16(fmt + 10) ~= 1 or u32(fmt + 12) ~= 16000 or u16(fmt + 22) ~= 16 then
+    return nil
+  end
+  local pos = data:find("data", fmt, true)
   if not pos then
     return nil
   end
@@ -583,6 +628,76 @@ function M.speech_start(path)
   return 0
 end
 
+-- Whisper's copy of a recording: 16 kHz, 16-bit (the recording itself is
+-- 48 kHz, 24-bit). cb(path of the copy, or the recording when it failed).
+function M.path16(path)
+  return (path:gsub("%.wav$", "")) .. ".16k.wav"
+end
+
+function M.to16k(path, cb)
+  local out16 = M.path16(path)
+  local ok = pcall(
+    vim.system,
+    {
+      "ffmpeg",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-i",
+      path,
+      "-ac",
+      "1",
+      "-ar",
+      "16000",
+      "-c:a",
+      "pcm_s16le",
+      "-y",
+      out16,
+    },
+    {},
+    function(out)
+      vim.schedule(function()
+        cb(out.code == 0 and vim.uv.fs_stat(out16) and out16 or path)
+      end)
+    end
+  )
+  if not ok then
+    cb(path)
+  end
+end
+
+-- The loudness of what the chain makes, measured (loudnorm's first pass):
+-- cb(numbers) or cb(nil).
+local function measure(path, start, cb)
+  local ok = pcall(vim.system, {
+    "ffmpeg",
+    "-hide_banner",
+    "-nostats",
+    "-i",
+    path,
+    "-af",
+    table.concat(
+      vim.list_extend(
+        { ("atrim=start=%.2f,asetpts=PTS-STARTPTS"):format(start) },
+        vim.list_extend(M.podcast_chain(), { "loudnorm=" .. M.loudness .. ":print_format=json" })
+      ),
+      ","
+    ),
+    "-f",
+    "null",
+    "-",
+  }, { text = true }, function(out)
+    local json = (out.stderr or ""):match "(%b{})%s*$"
+    local okj, m = pcall(vim.json.decode, json or "")
+    vim.schedule(function()
+      cb(okj and type(m) == "table" and m.input_i and m or nil)
+    end)
+  end)
+  if not ok then
+    cb(nil)
+  end
+end
+
 -- Make the playback copy of path now (once); waiting(cb) callbacks run
 -- when it is ready (or failed).
 local preparing = {} -- loud path → { callbacks }
@@ -613,34 +728,41 @@ function M.prepare(path, cb)
     return done(false)
   end
   local part = loud .. ".part"
-  local started = pcall(vim.system, {
-    "ffmpeg",
-    "-hide_banner",
-    "-loglevel",
-    "error",
-    "-i",
-    path,
-    "-af",
-    ("atrim=start=%.2f,asetpts=PTS-STARTPTS,"):format(M.speech_start(path)) .. M.playback_filter(),
-    "-ar",
-    "16000",
-    "-f",
-    "wav",
-    "-y",
-    part,
-  }, {}, function(out)
-    vim.schedule(function()
-      -- complete: under its real name only now
-      local ok = out.code == 0 and vim.uv.fs_rename(part, loud)
-      if not ok then
-        os.remove(part)
-      end
-      done(ok and vim.uv.fs_stat(loud) ~= nil)
+  -- where the speech starts, from whisper's 16 kHz copy (or a 16 kHz recording)
+  local p16 = M.path16(path)
+  local start = M.speech_start(vim.uv.fs_stat(p16) and p16 or path)
+  measure(path, start, function(measured)
+    local started = pcall(vim.system, {
+      "ffmpeg",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-i",
+      path,
+      "-af",
+      ("atrim=start=%.2f,asetpts=PTS-STARTPTS,"):format(start) .. M.playback_filter(measured),
+      "-ar",
+      "48000",
+      "-c:a",
+      "pcm_s24le",
+      "-f",
+      "wav",
+      "-y",
+      part,
+    }, {}, function(out)
+      vim.schedule(function()
+        -- complete: under its real name only now
+        local ok = out.code == 0 and vim.uv.fs_rename(part, loud)
+        if not ok then
+          os.remove(part)
+        end
+        done(ok and vim.uv.fs_stat(loud) ~= nil)
+      end)
     end)
+    if not started then
+      done(false)
+    end
   end)
-  if not started then
-    done(false)
-  end
 end
 
 -- R: play your last recording, cleaned and at speaking loudness; on_done()
@@ -668,6 +790,7 @@ function M.forget(path)
   if path then
     os.remove(path)
     os.remove(loud_path(path))
+    os.remove(M.path16(path))
   end
 end
 
@@ -692,7 +815,7 @@ function M.calibrate()
   end
   local path = vim.fn.tempname() .. ".wav"
   vim.notify("typr: listening to the room for 3 s: stay quiet, fan on ...", vim.log.levels.INFO)
-  local ok = pcall(vim.system, record_cmd(path, 3), {}, function()
+  local ok = pcall(vim.system, record_cmd(path, 3, 16000), {}, function()
     vim.schedule(function()
       local samples = M.read_pcm16(path)
       os.remove(path)

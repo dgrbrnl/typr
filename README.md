@@ -62,10 +62,14 @@ Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
   - **say it** (`S` after a sentence): your voice is recorded (ffmpeg),
     written down by whisper.cpp on your machine and compared word by word;
     the words heard as something else are kept to practise; `R` plays your
-    recording back (cleaned: rumble cut, RNNoise for fan noise
-    (`typr_rnnoise_model`), FFT denoise (`typr_denoise`), hiss cut, leveled;
-    `:TyprNoise` finds a fan's tones in 3 s of silence and notches them;
-    `typr_gate` mutes the gaps) to compare with the model voice (`a`), `V` plays it after
+    recording back, recorded at 48 kHz / 24-bit (whisper gets a 16 kHz copy)
+    and produced like a podcast: rumble cut, fan tones notched (`:TyprNoise`),
+    RNNoise at half strength (`typr_rnnoise_mix`), FFT denoise
+    (`typr_denoise`), EQ (-3 dB mud at 250 Hz, +2 dB presence at 4 kHz,
+    +1.5 dB air over 10 kHz; `typr_air = false` when the interface adds air),
+    de-esser, 3:1 compressor, gentle expander (`typr_gate`), two-pass
+    loudness to -16 LUFS, limiter at -1.5 dBFS; the quiet before the first
+    word cut; to compare with the model voice (`a`), `V` plays it after
     every `S` by itself (`typr_replay_voice`)
     (`brew install whisper-cpp`, model `~/.local/share/whisper/ggml-base.en.bin`);
   - **write** (`:TyprTest write`): a grammar point and a subject; you write

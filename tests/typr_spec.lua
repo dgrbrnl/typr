@@ -1255,40 +1255,64 @@ lib.run(function()
     vim.fn.writefile({ "x" }, fake_model)
     vim.g.typr_rnnoise_model = fake_model
     local chain = sp_mod.playback_filter()
+    local function has(str, part)
+      return str:find(part, 1, true) ~= nil
+    end
     lib.check(
-      "playback: rumble, level, RNNoise at 48 kHz, afftdn, hiss, level",
+      "podcast chain: rumble, level, RNNoise half, EQ, air, de-ess, compress, expand, loudness, limit",
       chain:find "^highpass=f=80,loudnorm=I=%-23" ~= nil
-        and chain:find("aresample=48000,arnndn=m=", 1, true) ~= nil
-        and chain:find("afftdn=nr=12", 1, true) ~= nil
-        and chain:find("lowpass=f=7500", 1, true) ~= nil
-        and chain:find("loudnorm=I=-16:TP=-1.5:LRA=11", 1, true) ~= nil,
+        and has(chain, "aresample=48000,arnndn=m=")
+        and has(chain, ":mix=0.50")
+        and has(chain, "afftdn=nr=10")
+        and has(chain, "equalizer=f=250:t=q:w=1:g=-3")
+        and has(chain, "equalizer=f=4000:t=q:w=1:g=2")
+        and has(chain, "highshelf=f=10000:g=1.5")
+        and has(chain, "deesser=")
+        and has(chain, "acompressor=threshold=-20dB:ratio=3")
+        and has(chain, "agate=")
+        and has(chain, "loudnorm=I=-16:TP=-1.5:LRA=11")
+        and has(chain, "alimiter=limit=0.84")
+        and vim.endswith(chain, "adelay=150:all=1")
+        and not has(chain, "lowpass"), -- (the air stays: no 7.5 kHz cut)
       chain
     )
+    local two = sp_mod.playback_filter {
+      input_i = "-20.1",
+      input_tp = "-3.2",
+      input_lra = "4.5",
+      input_thresh = "-30.4",
+      target_offset = "0.2",
+    }
+    lib.check(
+      "recording: 48 kHz kept, the levels from a 16 kHz voice-band branch",
+      has(sp_mod.level_filter(48000), "[a]aresample=48000[rec]")
+        and has(sp_mod.level_filter(48000), "[b]aresample=16000,highpass=f=200")
+    )
+    lib.check(
+      "podcast chain: second pass, linear loudness",
+      has(two, "measured_I=-20.1") and has(two, "linear=true"),
+      two
+    )
     vim.g.typr_rnnoise_model = lib.TMP .. "/missing.rnnn"
-    lib.check("playback: no RNNoise model, the rest still runs", not sp_mod.playback_filter():find("arnndn", 1, true))
+    lib.check("playback: no RNNoise model, the rest still runs", not has(sp_mod.playback_filter(), "arnndn"))
     vim.g.typr_rnnoise_model = fake_model
     vim.g.typr_denoise = 20
-    lib.check("playback: denoise strength", sp_mod.playback_filter():find("afftdn=nr=20", 1, true) ~= nil)
+    lib.check("playback: denoise strength", has(sp_mod.playback_filter(), "afftdn=nr=20"))
     vim.g.typr_denoise = false
     lib.check(
-      "playback: denoise off, still leveled",
+      "playback: processing off, still leveled",
       vim.startswith(sp_mod.playback_filter(), "loudnorm=I=-16:TP=-1.5:LRA=11")
     )
     vim.g.typr_denoise = nil
-    vim.g.typr_gate = true
-    lib.check("playback: the gate when asked", sp_mod.playback_filter():find("agate=", 1, true) ~= nil)
+    vim.g.typr_air = false
+    lib.check("playback: no software air when the Scarlett's Air is on", not has(sp_mod.playback_filter(), "highshelf"))
+    vim.g.typr_air = nil
+    vim.g.typr_gate = false
+    lib.check("playback: the expander can be turned off", not has(sp_mod.playback_filter(), "agate"))
     vim.g.typr_gate = nil
-    lib.check("playback: no gate by default", not sp_mod.playback_filter():find("agate", 1, true))
-    lib.check(
-      "playback: RNNoise blended, 0.15 s of silence first",
-      (function()
-        vim.g.typr_rnnoise_model = fake_model
-        local f = sp_mod.playback_filter()
-        return f:find(":mix=0.75", 1, true) ~= nil
-          and vim.endswith(f, "adelay=150:all=1")
-          and not f:find("silenceremove", 1, true)
-      end)()
-    )
+    vim.g.typr_rnnoise_mix = 0.8
+    lib.check("playback: RNNoise strength", has(sp_mod.playback_filter(), ":mix=0.80"))
+    vim.g.typr_rnnoise_mix = nil
     -- fan tones: a 120 Hz hum with a 240 Hz harmonic is found, plain noise is not
     math.randomseed(7)
     local hum, noise = {}, {}
@@ -1371,6 +1395,23 @@ lib.run(function()
           "-y",
           wav2,
         }
+        -- a 48 kHz, 24-bit file is not read as 16-bit samples (it would be noise)
+        local hi = lib.TMP .. "/hi.wav"
+        vim.fn.system {
+          "ffmpeg",
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          "sine=duration=0.5:sample_rate=48000",
+          "-c:a",
+          "pcm_s24le",
+          "-y",
+          hi,
+        }
+        lib.check("reader: 24-bit 48 kHz refused", sp_mod.read_pcm16(hi) == nil)
         local onset = sp_mod.speech_start(wav2)
         lib.check("speech start: after the click and the quiet, before the speech", onset > 1.0 and onset < 1.25, onset)
         lib.check(
