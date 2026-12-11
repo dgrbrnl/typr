@@ -406,6 +406,9 @@ function M.playback_filter()
   -- the silence before your first word (the mic waking up, your reaction):
   -- the playback starts with your voice
   chain[#chain + 1] = "silenceremove=start_periods=1:start_threshold=-35dB:start_silence=0.05"
+  -- then 0.15 s of silence: the audio device switching from the mic to the
+  -- speakers can glitch for a moment (the Scarlett is both), on silence
+  chain[#chain + 1] = "adelay=150:all=1"
   return table.concat(chain, ",")
 end
 
@@ -537,15 +540,16 @@ end
 local preparing = {} -- loud path → { callbacks }
 function M.prepare(path, cb)
   local loud = loud_path(path)
-  if vim.uv.fs_stat(loud) then
-    if cb then
-      cb(loud)
-    end
-    return
-  end
+  -- (in progress first: a copy being written is never played half-done)
   if preparing[loud] then
     if cb then
       table.insert(preparing[loud], cb)
+    end
+    return
+  end
+  if vim.uv.fs_stat(loud) then
+    if cb then
+      cb(loud)
     end
     return
   end
@@ -560,6 +564,7 @@ function M.prepare(path, cb)
   if vim.fn.executable "ffmpeg" == 0 then
     return done(false)
   end
+  local part = loud .. ".part"
   local started = pcall(vim.system, {
     "ffmpeg",
     "-hide_banner",
@@ -571,11 +576,18 @@ function M.prepare(path, cb)
     M.playback_filter(),
     "-ar",
     "16000",
+    "-f",
+    "wav",
     "-y",
-    loud,
+    part,
   }, {}, function(out)
     vim.schedule(function()
-      done(out.code == 0 and vim.uv.fs_stat(loud) ~= nil)
+      -- complete: under its real name only now
+      local ok = out.code == 0 and vim.uv.fs_rename(part, loud)
+      if not ok then
+        os.remove(part)
+      end
+      done(ok and vim.uv.fs_stat(loud) ~= nil)
     end)
   end)
   if not started then

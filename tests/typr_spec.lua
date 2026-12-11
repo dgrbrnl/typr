@@ -1283,7 +1283,7 @@ lib.run(function()
         vim.g.typr_rnnoise_model = fake_model
         local f = sp_mod.playback_filter()
         return f:find(":mix=0.75", 1, true) ~= nil
-          and vim.endswith(f, "silenceremove=start_periods=1:start_threshold=-35dB:start_silence=0.05")
+          and vim.endswith(f, "silenceremove=start_periods=1:start_threshold=-35dB:start_silence=0.05,adelay=150:all=1")
       end)()
     )
     -- fan tones: a 120 Hz hum with a 240 Hz harmonic is found, plain noise is not
@@ -1310,6 +1310,44 @@ lib.run(function()
     )
     sp_mod.save_tones {}
     vim.g.typr_rnnoise_model = nil
+    -- the playback copy: a play asked for while it is written waits for it
+    -- (never a half-written file), and it appears complete under its name
+    local wav = lib.TMP .. "/rec_part.wav"
+    vim.fn.system {
+      "ffmpeg",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=300:duration=1",
+      "-ar",
+      "16000",
+      "-y",
+      wav,
+    }
+    if vim.v.shell_error == 0 then
+      local got = {}
+      sp_mod.prepare(wav, function(f)
+        got[#got + 1] = { f, vim.uv.fs_stat(f) and vim.uv.fs_stat(f).size or 0 }
+      end)
+      sp_mod.prepare(wav, function(f)
+        got[#got + 1] = { f, vim.uv.fs_stat(f) and vim.uv.fs_stat(f).size or 0 }
+      end)
+      vim.wait(5000, function()
+        return #got == 2
+      end, 20)
+      lib.check(
+        "playback copy: both waits get the finished file",
+        #got == 2
+          and got[1][1]:find "%.loud%.wav$"
+          and got[1][2] > 30000
+          and got[2][2] == got[1][2]
+          and not vim.uv.fs_stat(got[1][1] .. ".part"),
+        vim.inspect(got)
+      )
+    end
 
     -- coach: listen › speak › check; right → your recording, then the next
     local said, played2 = {}, 0
