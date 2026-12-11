@@ -1089,6 +1089,8 @@ lib.run(function()
 
   -- daily plan: the weak point's sentences, a passage resizes, done is kept
   local plus = require "typr.plus"
+  -- (the coach would take the step's ⏎: its own checks are elsewhere)
+  vim.g.typr_coach_plan = false
   vim.g.typr_daily = { { mode = "phrases", topic = "weak" }, { mode = "passage" } }
   vim.cmd "TyprTest daily"
   vim.wait(150)

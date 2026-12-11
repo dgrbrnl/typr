@@ -479,8 +479,8 @@ function M.coach_on()
   if vim.g.typr_coach then
     return true
   end
-  -- the plan's speaking step
-  return S.routine ~= nil and S.routine.kind == "daily" and S.force_topic ~= nil
+  -- the plan's speaking step (vim.g.typr_coach_plan = false: not there)
+  return vim.g.typr_coach_plan ~= false and S.routine ~= nil and S.routine.kind == "daily" and S.force_topic ~= nil
 end
 
 local function coach_live(gen)
