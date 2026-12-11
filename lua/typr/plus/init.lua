@@ -9,6 +9,8 @@ local content = require "typr.plus.content"
 local ui = require "typr.plus.ui"
 local progress = require "typr.plus.progress"
 local stats = require "typr.plus.stats"
+local grammar = require "typr.plus.grammar"
+local voice = require "typr.plus.voice"
 
 local M = {}
 M.durations = { 0, 15, 30, 60 } -- l cycles; 0 = one text
@@ -18,6 +20,17 @@ M.warmup_steps = {
   { mode = "phrases" },
   { mode = "phrases" },
   { mode = "code" },
+  { mode = "phrases", duration = 30 },
+}
+-- D: the daily plan, about 5 minutes; "weak" = the grammar point to work on
+-- (never tried, or the lowest score), chosen when the plan starts
+M.daily_steps = {
+  { mode = "drill" },
+  { mode = "phrases", topic = "weak" },
+  { mode = "gaps", topic = "weak" },
+  { mode = "gaps", topic = "weak" },
+  { mode = "dictation" },
+  { mode = "passage" },
   { mode = "phrases", duration = 30 },
 }
 
@@ -54,6 +67,29 @@ end
 local function apply_step(state, step)
   state.config.mode = step.mode
   vim.g.typr_duration = step.duration or 0
+  S.force_topic = step.topic == "weak" and S.routine and S.routine.topic or nil
+  -- a passage needs its 4 lines, everything else one
+  local lines = (content.type_of(step.mode) or {}).lines or 1
+  if state.linecount ~= lines then
+    if state.buf then
+      S.resize = lines -- next_test resizes
+    else
+      state.linecount = lines
+    end
+  end
+end
+
+-- A warm-up or plan is over (or stopped): the settings from before it.
+local function end_routine(state)
+  local r = S.routine
+  if not r then
+    return
+  end
+  state.config.mode, vim.g.typr_duration = r.saved.mode, r.saved.duration
+  if state.linecount ~= r.saved.lines then
+    S.resize = r.saved.lines
+  end
+  S.routine, S.force_topic = nil, nil
 end
 
 local flash_ns = vim.api.nvim_create_namespace "typr_stop_on_error"
@@ -75,6 +111,7 @@ local function time_up(state)
   end
   S.time_up = true
   timed_stop()
+  S.text_done(state)
   S.settle_typos(state)
   S.acc_add(state)
   local a, d, st = S.acc, S.duration() or 1, state.stats
@@ -113,6 +150,7 @@ local function rollover(state)
     return
   end
   local utils = require "typr.utils"
+  S.text_done(state)
   S.settle_typos(state)
   S.acc_add(state)
   S.acc.chars_done = S.acc.chars_done + #table.concat(state.default_lines)
@@ -137,6 +175,7 @@ function M.defaults()
   if vim.g.typr_weak_keys == nil then
     vim.g.typr_weak_keys = true
   end
+  vim.api.nvim_set_hl(0, "TyprGap", { link = "DiagnosticWarn", default = true })
 end
 
 -- start_timer(): the first key of a test (once per test); the pace caret
@@ -152,7 +191,9 @@ function M.on_reset(state)
   pace.stop(state)
   timed_stop()
   state.clock_started = false
-  S.miss.total, S.miss.by = 0, {}
+  S.miss.total, S.miss.by, S.miss.at = 0, {}, {}
+  S.revealed, S.done, S.missed_words, S.say_slow, S.last_wrong = false, {}, {}, nil, nil
+  voice.stop()
   S.acc = S.new_acc()
   S.clock_t0, S.final, S.time_up, S.pace_raised = nil, false, false, nil
   S.timeline, S.result, S.typo = {}, nil, {}
@@ -171,6 +212,7 @@ function M.before_finish(state)
   -- the last letter ends the test before TextChangedI stamps it
   S.stamp(state)
   if not S.final then
+    S.text_done(state)
     S.settle_typos(state)
     S.acc_add(state)
   end
@@ -181,7 +223,23 @@ function M.before_finish(state)
 end
 
 -- on_finish(), after: the result is 2 rows taller (the keyboard rows).
+local spoken = { phrases = true, gaps = true, dictation = true }
+
+-- The text on screen, read aloud (a: hear it, A: slowly).
+function M.say(slow)
+  local state = require "typr.state"
+  if state.default_lines then
+    voice.say(table.concat(state.default_lines), slow)
+  end
+end
+
 function M.after_finish(state)
+  -- gaps / dictation: the answer, before typr scores (same right / wrong)
+  S.reveal(state)
+  -- shadowing: hear the sentence, then say it aloud yourself
+  if voice.on() and spoken[state.config.mode] and not S.duration() then
+    M.say()
+  end
   S.extra_h = 2
   state.h = state.h + S.extra_h
   vim.api.nvim_win_set_height(state.win, state.h)
@@ -197,6 +255,20 @@ function M.after_save(state)
     wrong[c] = (wrong[c] or 0) + n
   end
   local res = { slow = slow_pairs_now(state), speeds = not S.duration() and S.word_speeds(state) or nil }
+  res.steady = S.steadiness(res.speeds)
+  -- the grammar record: each sentence typed to the end, and review boxes
+  local gaps, gaps_ok, reviews = 0, 0, 0
+  for _, d in ipairs(S.done) do
+    grammar.record(d.entry, d)
+    gaps, gaps_ok = gaps + d.gaps, gaps_ok + d.gaps_ok
+    if d.wrong then
+      reviews = reviews + 1
+    end
+  end
+  if state.config.mode == "gaps" then
+    res.gaps = { gaps_ok, gaps }
+  end
+  res.reviews = reviews
   local recorded = stats.record(key, {
     wpm = st.wpm,
     accuracy = st.accuracy,
@@ -204,6 +276,7 @@ function M.after_save(state)
     right = S.acc.right,
     wrong = wrong,
     timeline = not S.duration() and S.timeline or nil,
+    steady = res.steady,
     text = text,
     -- your shell commands are not kept as ghost runs
     no_run = state.config.mode == "shell",
@@ -227,9 +300,14 @@ function M.after_save(state)
         w, a = w + x.wpm, a + x.acc
       end
       res.routine_done = { n = #r.results, wpm = math.floor(w / #r.results), acc = math.floor(a / #r.results) }
+      res.routine_done.kind = r.kind
+      if r.kind == "daily" then
+        grammar.plan_done()
+      end
     end
   end
   S.result = res
+  stats.save()
   S.redraw "headerbtns"
   S.redraw "stats"
   S.redraw "mappings"
@@ -240,17 +318,36 @@ end
 function M.next_test(how)
   how = how or {}
   local state, utils, api = require "typr.state", require "typr.utils", require "typr.api"
-  -- warm-up: the next step after a finished test; after the last, back to
-  -- the settings from before
+  -- after the missed-words replay: back to the test type from before
+  if S.replay and state.config.mode == "replay" and state.finished and not how.retry and not how.replay then
+    state.config.mode, vim.g.typr_duration = S.replay.back, S.replay.duration
+    S.replay = nil
+  end
+  -- a warm-up or plan: the next step after a finished test; after the
+  -- last, back to the settings from before
   local r = S.routine
-  if r and state.finished and not how.retry then
+  if r and state.finished and not how.retry and not how.replay then
     if r.i < #r.steps then
       r.i = r.i + 1
       apply_step(state, r.steps[r.i])
     else
-      state.config.mode, vim.g.typr_duration = r.saved.mode, r.saved.duration
-      S.routine = nil
+      end_routine(state)
     end
+  end
+  -- a step with another line count (passage): typr resizes and starts it
+  if S.resize then
+    local lines = S.resize
+    S.resize = nil
+    if state.finished then
+      state.h = state.h - S.extra_h - 2 -- the result rows
+      S.extra_h = 0
+    end
+    state.reset_vars()
+    api.set_linecount(lines)
+    vim.api.nvim_win_set_cursor(state.win, { state.words_row + 1, state.xpad })
+    pace.arm(state)
+    vim.cmd.startinsert()
+    return
   end
   if state.finished then
     state.h = state.h - S.extra_h
@@ -274,18 +371,51 @@ function M.retry()
   M.next_test { retry = true }
 end
 
-function M.warmup()
+-- Start a routine (warm-up, daily plan), or stop the one running.
+local function routine(kind, steps)
   local state = require "typr.state"
   if S.routine then
-    state.config.mode, vim.g.typr_duration = S.routine.saved.mode, S.routine.saved.duration
-    S.routine = nil
-  else
-    local steps = vim.g.typr_warmup or M.warmup_steps
-    S.routine =
-      { steps = steps, i = 1, results = {}, saved = { mode = state.config.mode, duration = vim.g.typr_duration } }
-    apply_step(state, steps[1])
+    local was = S.routine.kind
+    end_routine(state)
+    if was == kind then
+      return M.next_test { retry = true } -- (not a step change)
+    end
   end
-  M.next_test { retry = true } -- (not a step change)
+  S.routine = {
+    kind = kind,
+    steps = steps,
+    i = 1,
+    results = {},
+    saved = { mode = state.config.mode, duration = vim.g.typr_duration, lines = state.linecount },
+    topic = kind == "daily" and grammar.weakest(vim.g.typr_level) or nil,
+  }
+  apply_step(state, steps[1])
+  M.next_test { retry = true }
+end
+
+function M.warmup()
+  routine("warmup", vim.g.typr_warmup or M.warmup_steps)
+end
+
+function M.daily()
+  routine("daily", vim.g.typr_daily or M.daily_steps)
+end
+
+-- x: type the words missed in the test just done, 3 times each.
+function M.replay()
+  local state = require "typr.state"
+  local words = vim.list_slice(S.missed_words, 1, 8)
+  if #words == 0 then
+    vim.notify("typr: no missed words in this test", vim.log.levels.INFO)
+    return
+  end
+  if state.config.mode ~= "replay" then
+    S.replay = { back = state.config.mode, duration = vim.g.typr_duration }
+  end
+  S.replay.words = words
+  state.config.mode = "replay"
+  vim.g.typr_duration = 0
+  M.next_test { replay = true }
 end
 
 -- Test types by name (keys <Leader>z… and :TyprTest): typr's mode names.
@@ -307,14 +437,24 @@ function M.start(kind, seconds)
   end
   local state, api = require "typr.state", require "typr.api"
   local open = state.buf and vim.api.nvim_buf_is_valid(state.buf)
-  if S.routine then
-    S.routine = nil -- another test type ends a warm-up
+  if S.routine and mode ~= "warmup" and mode ~= "daily" then
+    S.routine, S.force_topic = nil, nil -- another test type ends a warm-up
   end
-  if mode == "warmup" then
+  S.replay = nil
+  if mode == "warmup" or mode == "daily" then
     if not open then
+      state.linecount = 1
       require("typr").open()
     end
-    return M.warmup()
+    if S.routine and S.routine.kind == mode then
+      return -- already running
+    end
+    if mode == "daily" then
+      M.daily()
+    else
+      M.warmup()
+    end
+    return
   end
   state.config.mode = mode
   vim.g.typr_duration = seconds or 0
@@ -335,13 +475,16 @@ end
 M.help_lines = {
   { "Test", "⏎ / C-r  new text      r  retry this text     i  keep typing     q  quit" },
   { "", "Esc  leave insert mode to use the keys below" },
-  { "Type", "p  sentences/words/drill/code    m  every type (menu)    W  warm-up" },
-  { "", "l  one text / 15 / 30 / 60 s     1 3 6 9  lines" },
+  { "Type", "p  sentences/gaps/dictation/words/drill/code    m  every type (menu)" },
+  { "", "D  daily plan    W  warm-up    l  one text / 15 / 30 / 60 s    1 3 6 9  lines" },
+  { "Learn", "a  hear it    A  slowly    v  read aloud after each sentence on/off" },
+  { "", "x  retype the words you missed    C-s  (typing) hear again, slower" },
   { "Words", "n  numbers    c  capitals    s  symbols" },
   { "Code", "f  language    >  indentation" },
   { "Help", "e  stop on error    t  pace caret on/off    T  auto / fixed pace" },
   { "", "w  weak-key focus    g  level: all / B1 / B2 / C1  (sentences)" },
-  { "Keys", "<Leader>zy zw zd zc zm  sentences / words / drill / code / menu" },
+  { "Keys", "<Leader>zy zg zh za  sentences / gaps / dictation / paragraph" },
+  { "", "<Leader>zw zd zc zm  words / drill / code / menu    <Leader>zD  daily plan" },
   { "", "<Leader>zT  30 s    <Leader>zW  warm-up    <Leader>zp  progress" },
 }
 
@@ -448,17 +591,28 @@ function M.attach(buf)
       if not state.clock_started and not state.finished then
         utils.start_timer()
       end
+      -- gaps, dictation: what you type is the answer, never refused (stop
+      -- on error or not); a word typed too short or too long stays aligned
+      if S.mask then
+        local _, _, _, at = S.expected_char(state)
+        local instead = at and S.align(state, at, vim.v.char)
+        if instead then
+          vim.v.char = instead
+        end
+        return
+      end
       -- stop on error: refuse a wrong key, count it, flash the wanted letter
       if not vim.g.typr_stop_on_error then
         return
       end
-      local want, row, col = S.expected_char(state)
+      local want, row, col, idx = S.expected_char(state)
       if not want or vim.v.char == want then
         return
       end
       vim.v.char = ""
       S.miss.total = S.miss.total + 1
       S.miss.by[want] = (S.miss.by[want] or 0) + 1
+      S.miss.at[idx] = true
       local id = vim.api.nvim_buf_set_extmark(buf, flash_ns, row - 1, 0, {
         virt_text = { { want == " " and "␣" or want, "DiffDelete" } },
         virt_text_win_col = col,
@@ -620,6 +774,26 @@ function M.keys(buf)
     api.set_linecount(1)
   end, "One line")
   map("W", M.warmup, "Warm-up routine (again: stop)")
+  map("D", M.daily, "Daily plan (again: stop)")
+  map("x", M.replay, "Retype the words you missed")
+  map("a", function()
+    M.say()
+  end, "Hear the text")
+  map("A", function()
+    M.say(true)
+  end, "Hear the text slowly")
+  map("v", function()
+    vim.g.typr_voice = not voice.on()
+    if not voice.on() then
+      voice.stop()
+    end
+    header()
+  end, "Read aloud after each sentence")
+  -- while typing: hear it again, every other time slower
+  vim.keymap.set("i", "<C-s>", function()
+    S.say_slow = not S.say_slow
+    M.say(S.say_slow)
+  end, { buffer = buf, desc = "Hear the text again (then slower)" })
   local function code_setting(fn)
     return function()
       fn()

@@ -6,7 +6,7 @@ vim.api.nvim_create_user_command("TyprStats", function()
   require("typr.stats").open()
 end, {})
 
--- :TyprTest {sentences|words|drill|code|symbols|shell|names|numbers|passage|writing|warmup} [seconds]
+-- :TyprTest {sentences|gaps|dictation|words|drill|code|symbols|shell|names|numbers|passage|writing|warmup|daily} [seconds]
 vim.api.nvim_create_user_command("TyprTest", function(o)
   require("typr.plus").start(o.fargs[1], tonumber(o.fargs[2]))
 end, {

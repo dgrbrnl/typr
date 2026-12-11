@@ -1,7 +1,11 @@
--- What there is to type: p cycles sentences → words → drill → code.
---   sentences  one real 10-word sentence of common words (lua/typr/constants/sentences.lua),
+-- What there is to type: p cycles sentences → gaps → dictation → words →
+-- drill → code.
+--   sentences  a grammar sentence, B1 to C1 (lua/typr/constants/sentences.lua),
 --              weighted toward your weakest keys and slowest letter pairs (w),
---              no repeat in the last 50
+--              no repeat in the last 50; a sentence due for review now and
+--              then (lua/typr/plus/grammar.lua)
+--   gaps       the same, with the grammar words hidden (S.mask)
+--   dictation  the same, spoken and hidden
 --   words      10 of the 1,000 most common words (lua/typr/constants/words.lua) on one
 --              line, with numbers (n), capitals (c), symbols (s)
 --   drill      10 common words packed with your weakest keys and slowest pairs
@@ -11,6 +15,8 @@
 --              language (all, or one file type found), > keeps indentation;
 --              with 3 / 6 / 9 lines (1 goes back) a block of consecutive
 --              lines from one file, indentation kept relative to the block
+--   passage    a paragraph (lua/typr/constants/paragraphs.lua) that fills the lines
+--   replay     the words missed in the last test, 3 times each (x)
 -- r types the text on screen again (retry).
 local S = require "typr.plus.shared"
 local M = {}
@@ -18,11 +24,13 @@ local M = {}
 M.capitals_share = 0.25 -- words mode: share of words with a capital first letter
 M.words_per_test = 10
 
-M.modes = { "phrases", "words", "drill", "code" } -- what p cycles through
+M.modes = { "phrases", "gaps", "dictation", "words", "drill", "code" } -- what p cycles through
 
 -- Every test type: <Leader>zm / m picks one, :TyprTest {name} starts it.
 M.catalog = {
   { name = "sentences", mode = "phrases", desc = "a grammar sentence, B1 to C1 (g: level)" },
+  { name = "gaps", mode = "gaps", desc = "fill in the gap: the grammar words are hidden" },
+  { name = "dictation", mode = "dictation", desc = "listen and type: the sentence is spoken, not shown" },
   { name = "words", mode = "words", desc = "10 of the 1,000 most common words" },
   { name = "drill", mode = "drill", desc = "words packed with your weak keys and slow pairs" },
   { name = "code", mode = "code", desc = "a line from your own code" },
@@ -30,15 +38,17 @@ M.catalog = {
   { name = "shell", mode = "shell", desc = "commands from your zsh history (secrets skipped)" },
   { name = "names", mode = "names", desc = "identifiers from your code: camelCase, SNAKE_CASE" },
   { name = "numbers", mode = "numbers", desc = "dates, prices, versions, phones, ports" },
-  { name = "passage", mode = "passage", desc = "a 4-line paragraph, for endurance", lines = 4 },
+  { name = "passage", mode = "passage", desc = "a paragraph: an email, opinion or story (B1-C1)", lines = 4 },
   { name = "writing", mode = "writing", desc = "sentences from your own Markdown notes" },
   { name = "warmup", mode = "warmup", desc = "3 sentences, a code line, 30 s of sentences" },
+  { name = "daily", mode = "daily", desc = "today's plan: drill, weakest grammar, dictation, paragraph" },
 }
 M.names = {}
 for _, t in ipairs(M.catalog) do
   M.names[t.mode] = t.name:sub(1, 1):upper() .. t.name:sub(2)
 end
 M.names.phrases = "Sentences"
+M.names.replay = "Missed words"
 
 function M.type_of(mode)
   for _, t in ipairs(M.catalog) do
@@ -140,6 +150,169 @@ local function pick_sentence(state, sentences)
     end
   end
   return sentences[cands[#cands]]
+end
+
+-- The sentences a mode draws from: the level filter, the daily plan's
+-- grammar point, and for gaps only sentences with a gap.
+local function pool_for(mode, sentences)
+  local grammar = require "typr.plus.grammar"
+  local pool = allowed(sentences)
+  if S.force_topic then
+    local t = vim.tbl_filter(function(s)
+      return s[3] == S.force_topic
+    end, pool)
+    pool = #t > 0 and t or pool
+  end
+  if mode == "gaps" then
+    local t = vim.tbl_filter(function(s)
+      return grammar.gaps(s[1], s[3]) ~= nil
+    end, pool)
+    pool = #t > 0 and t or pool
+  end
+  return pool
+end
+
+local picks, picked_at = 0, {}
+
+-- A due review sentence (now and then) or a new one.
+local function choose(state, pool)
+  local grammar = require "typr.plus.grammar"
+  picks = picks + 1
+  local in_pool = {}
+  for _, s in ipairs(pool) do
+    in_pool[s[1]] = s
+  end
+  local due = vim.tbl_filter(function(t)
+    return in_pool[t] ~= nil and (not picked_at[t] or picks - picked_at[t] > grammar.review_gap)
+  end, grammar.due())
+  local e
+  if #due > 0 and math.random() < grammar.review_share then
+    e = in_pool[due[math.random(1, #due)]]
+    S.review_hit = true
+  else
+    e = pick_sentence(state, pool)
+  end
+  picked_at[e[1]] = picks
+  recent[#recent + 1] = e[1]
+  recent_set[e[1]] = true
+  if #recent > 50 then
+    recent_set[table.remove(recent, 1)] = nil
+  end
+  return e
+end
+
+-- Lines of sentences for phrases / gaps / dictation, with what the grammar
+-- record and the masks need (S.sentences, S.mask).
+function M.sentence_lines(state, mode)
+  local grammar = require "typr.plus.grammar"
+  local pool = pool_for(mode, require "typr.constants.sentences")
+  local mask
+  if mode == "gaps" then
+    mask = { style = "gap", at = {} }
+  elseif mode == "dictation" then
+    mask = { style = "dictation", at = {} }
+  end
+  S.sentence, S.sentences, S.review_hit = nil, {}, false
+  local lines, off = {}, 0
+  for i = 1, state.linecount do
+    local e = choose(state, pool)
+    local n = #S.chars(e[1])
+    S.sentences[#S.sentences + 1] = { entry = e, from = off + 1, to = off + n }
+    if mode == "gaps" then
+      for k in pairs(grammar.gaps(e[1], e[3]) or {}) do
+        mask.at[off + k] = true
+      end
+    end
+    off = off + n + 1
+    S.sentence = S.sentence or e -- the first one's level and topic
+    lines[i] = e[1] .. (i < state.linecount and " " or "")
+  end
+  S.mask = mask
+  return lines
+end
+
+-- passage: a paragraph (lua/typr/constants/paragraphs.lua) of the level
+-- filter that wraps to exactly n lines; nil when none does.
+local recent_para = {}
+function M.paragraph_lines(state, n)
+  local all = require "typr.constants.paragraphs"
+  local pool = allowed(all)
+  local width = state.w_with_pad - 2
+  local function wrap(text)
+    local lines, cur = {}, ""
+    for w in text:gmatch "%S+" do
+      local try = cur == "" and w or (cur .. " " .. w)
+      if vim.api.nvim_strwidth(try) > width then
+        lines[#lines + 1] = cur
+        cur = w
+      else
+        cur = try
+      end
+    end
+    lines[#lines + 1] = cur
+    return lines
+  end
+  local fits = {}
+  for _, p in ipairs(pool) do
+    if #wrap(p[1]) == n then
+      fits[#fits + 1] = p
+    end
+  end
+  if #fits == 0 then
+    return nil
+  end
+  local p
+  for _ = 1, 20 do
+    p = fits[math.random(1, #fits)]
+    if not recent_para[p[1]] then
+      break
+    end
+  end
+  recent_para[p[1]] = true
+  if vim.tbl_count(recent_para) >= #fits then
+    recent_para = { [p[1]] = true }
+  end
+  local lines = wrap(p[1])
+  for k = 1, #lines - 1 do
+    lines[k] = lines[k] .. " "
+  end
+  S.sentence = p
+  return lines
+end
+
+-- replay: the words missed in the last test, 3 times each, over the lines.
+function M.replay_lines(state, words)
+  local tokens = {}
+  for _, w in ipairs(words) do
+    for _ = 1, 3 do
+      tokens[#tokens + 1] = w
+    end
+  end
+  if #tokens == 0 then
+    return nil
+  end
+  local width, lines, cur, k = state.w_with_pad - 2, {}, "", 1
+  local guard = 0
+  while #lines < state.linecount and guard < 500 do
+    guard = guard + 1
+    local w = tokens[(k - 1) % #tokens + 1]
+    local try = cur == "" and w or (cur .. " " .. w)
+    if vim.api.nvim_strwidth(try) > width and cur ~= "" then
+      lines[#lines + 1] = cur
+      cur = ""
+    else
+      cur = try
+      k = k + 1
+      -- one line: stop after every word's 3 times
+      if k > #tokens and #lines == state.linecount - 1 then
+        lines[#lines + 1] = cur
+      end
+    end
+  end
+  for i = 1, #lines - 1 do
+    lines[i] = lines[i] .. " "
+  end
+  return lines
 end
 
 -- code -------------------------------------------------------------------
@@ -385,26 +558,21 @@ function M.mode_func(name)
 end
 
 function M.build(utils, state)
-  local sentences = require "typr.constants.sentences"
   local modes = {
     words = function()
       return utils.words_to_lines()
     end,
     phrases = function()
-      local lines = {}
-      local pool = allowed(sentences)
-      S.sentence = nil
-      for i = 1, state.linecount do
-        local entry = pick_sentence(state, pool)
-        recent[#recent + 1] = entry[1]
-        recent_set[entry[1]] = true
-        if #recent > 50 then
-          recent_set[table.remove(recent, 1)] = nil
-        end
-        S.sentence = S.sentence or entry -- the first one's level and topic
-        lines[i] = entry[1] .. (i < state.linecount and " " or "")
-      end
-      return lines
+      return M.sentence_lines(state, "phrases")
+    end,
+    gaps = function()
+      return M.sentence_lines(state, "gaps")
+    end,
+    dictation = function()
+      return M.sentence_lines(state, "dictation")
+    end,
+    replay = function()
+      return M.replay_lines(state, S.replay and S.replay.words or {}) or M.sentence_lines(state, "phrases")
     end,
   }
   -- drill: 10 common words packed with the focus (weak keys, slow pairs),
@@ -503,19 +671,30 @@ function M.build(utils, state)
   modes.numbers = per_line(sources.numbers)
   modes.writing = per_line(sources.writing)
   modes.passage = function()
-    return sources.passage(state, state.linecount)
+    S.sentence = nil
+    return M.paragraph_lines(state, state.linecount) or sources.passage(state, state.linecount)
   end
 
-  -- r (retry) shows the same text
+  -- r (retry) shows the same text (and keeps its gaps); dictation speaks
+  -- the text, also on a retry and on a timed test's next sentence
   local out = {}
   for name, f in pairs(modes) do
     out[name] = function()
+      local lines
       if S.retry then
-        local l = S.retry
+        lines = S.retry
         S.retry = nil
-        return l
+      else
+        S.mask, S.sentences, S.sentence = nil, nil, nil
+        lines = f()
       end
-      return f()
+      if name == "dictation" then
+        local text = table.concat(lines)
+        vim.schedule(function()
+          require("typr.plus.voice").say(text)
+        end)
+      end
+      return lines
     end
   end
   return out

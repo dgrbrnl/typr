@@ -37,7 +37,7 @@ function M.render()
   local b = builder()
   b.line { { "  Typing progress", "Title" } }
   b.line()
-  b.line { { "  Mode            Tests   Avg  Best   Last 10      Pace", "Comment" } }
+  b.line { { "  Mode            Tests   Avg  Best   Last 10      Pace  Steady", "Comment" } }
   local keys = vim.tbl_keys(data.modes)
   table.sort(keys, function(x, y)
     return data.modes[x].tests > data.modes[y].tests
@@ -50,10 +50,18 @@ function M.render()
       local recent = vim.tbl_map(function(r)
         return r.wpm
       end, vim.list_slice(m.recent, math.max(1, #m.recent - 9)))
+      -- steadiness: the average of the recent tests that have one
+      local st_sum, st_n = 0, 0
+      for _, r in ipairs(m.recent) do
+        if r.steady then
+          st_sum, st_n = st_sum + r.steady, st_n + 1
+        end
+      end
       b.line {
         { ("  %-15s %5d %5d %5d   "):format(mode_name(key), m.tests, math.floor(m.sum_wpm / m.tests + 0.5), m.best) },
         { ("%-10s"):format(sparkline(recent)), "DiagnosticInfo" },
-        { m.target and ("   %4d↑"):format(m.target) or "", "DiagnosticWarn" },
+        { m.target and ("   %4d↑"):format(m.target) or "         ", "DiagnosticWarn" },
+        { st_n > 0 and ("   %3d%%"):format(math.floor(st_sum / st_n + 0.5)) or "", "Comment" },
       }
     end
   end
@@ -88,6 +96,38 @@ function M.render()
     { ("%d/%d"):format(today, goal), today >= goal and "DiagnosticOk" or "Normal" },
     { today >= goal and " ✓" or "", "DiagnosticOk" },
     { streak > 0 and (" · %d-day streak"):format(streak) or "", "Comment" },
+  }
+  b.line()
+
+  -- grammar: points practised, sentences due for review, the weakest points,
+  -- the daily plan
+  local grammar = require "typr.plus.grammar"
+  local all_topics = {}
+  for _, s in ipairs(require "typr.constants.sentences") do
+    all_topics[s[3]] = true
+  end
+  local ranked = grammar.ranked()
+  local due = #grammar.due()
+  b.line {
+    { "  Grammar        ", "Comment" },
+    { ("%d of %d points practised"):format(#ranked, vim.tbl_count(all_topics)) },
+    { due > 0 and (" · %d due for review"):format(due) or "", "DiagnosticWarn" },
+  }
+  if #ranked > 0 then
+    local segs = { { "  To work on     ", "Comment" } }
+    for i = 1, math.min(3, #ranked) do
+      local topic, t = ranked[i][1], ranked[i][2]
+      local pct = math.floor(grammar.score(t) * 100 + 0.5)
+      segs[#segs + 1] = { topic, pct < 80 and "DiagnosticError" or pct < 95 and "DiagnosticWarn" or "DiagnosticOk" }
+      segs[#segs + 1] = { (" %d%%   "):format(pct), "Comment" }
+    end
+    b.line(segs)
+  end
+  local plans, today_plan = grammar.plans(7)
+  b.line {
+    { "  Daily plan     ", "Comment" },
+    { today_plan and "done today ✓" or "not yet today (D)", today_plan and "DiagnosticOk" or "Normal" },
+    { (" · %d of the last 7 days"):format(plans), "Comment" },
   }
   b.line()
 
@@ -132,7 +172,7 @@ function M.render()
     b.line(segs)
   end
   b.line()
-  b.line { { "  q close   <Leader>zy test   :TyprStats typr's own history", "Comment" } }
+  b.line { { "  q close   <Leader>zD daily plan   <Leader>zy test   :TyprStats typr's own history", "Comment" } }
   return b
 end
 
@@ -162,6 +202,7 @@ function M.open()
     border = "rounded",
     title = " typr ",
     title_pos = "center",
+    zindex = 150, -- over the test window when that is open
   })
   for _, k in ipairs { "q", "<Esc>" } do
     vim.keymap.set("n", k, function()

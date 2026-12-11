@@ -13,6 +13,14 @@ lib.run(function()
   end
 
   local guicursor_before = vim.o.guicursor
+  -- nothing speaks out loud: what would be said is kept here
+  local spoken = {}
+  vim.g.typr_say = function(text, slow)
+    spoken[#spoken + 1] = { text = text, slow = slow }
+  end
+  -- review picks only where a check asks for them (they would skew the
+  -- draws the other checks count)
+  require("typr.plus.grammar").review_share = 0
   -- the auto-pace file and a fixed pace for the timing checks; the real
   -- typr_pace.json is never touched
   vim.g.typr_plus_file = lib.TMP .. "/typr_plus.json"
@@ -143,7 +151,13 @@ lib.run(function()
   local function sp_code_src()
     return require("typr.plus.shared").code_src
   end
-  -- p cycles sentences → words → code → sentences; numbers stay on
+  -- p cycles sentences → gaps → dictation → words → drill → code; numbers stay on
+  vim.api.nvim_feedkeys("p", "tx", false)
+  vim.wait(100)
+  lib.check("p: gaps", state.config.mode == "gaps" and ui_text():find("Gaps", 1, true) ~= nil, ui_text())
+  vim.api.nvim_feedkeys("p", "tx", false)
+  vim.wait(100)
+  lib.check("p: dictation", state.config.mode == "dictation" and ui_text():find("Dictation", 1, true) ~= nil)
   vim.api.nvim_feedkeys("p", "tx", false)
   vim.wait(100)
   lib.check("p: words, numbers on", state.config.mode == "words" and state.config.numbers == true)
@@ -161,8 +175,9 @@ lib.run(function()
     code
   )
   -- one key at a time: each new test starts in insert mode
-  vim.api.nvim_feedkeys("p", "tx", false)
-  vim.api.nvim_feedkeys("p", "tx", false)
+  for _ = 1, 4 do
+    vim.api.nvim_feedkeys("p", "tx", false)
+  end
   vim.wait(200)
   lib.check("p: back to words via sentences", state.config.mode == "words" and state.config.numbers == true)
 
@@ -278,7 +293,13 @@ lib.run(function()
   lib.check("no completion menu", vim.fn.pumvisible() == 0)
 
   -- <CR> mid-test: a new sentence, typed text cleared, insert again
-  vim.api.nvim_feedkeys("p", "tx", false) -- back to sentences
+  for _ = 1, 6 do -- back to sentences
+    if state.config.mode == "phrases" then
+      break
+    end
+    vim.api.nvim_feedkeys("p", "tx", false)
+    vim.wait(50)
+  end
   vim.wait(100)
   local before = state.default_lines[1]
   vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
@@ -836,6 +857,264 @@ lib.run(function()
 
   -- the spanish type is gone
   lib.check("no spanish type", require("typr.plus").test_types.spanish == nil)
+
+  -- grammar: a rule per point, gaps in (nearly) every sentence ------------
+  local grammar = require "typr.plus.grammar"
+  local all_sentences = require "typr.constants.sentences"
+  local no_note, long_note, gapped, too_many = {}, {}, 0, {}
+  for _, s in ipairs(all_sentences) do
+    local n = grammar.note(s[3])
+    if not n then
+      no_note[s[3]] = true
+    elseif vim.api.nvim_strwidth(n) > 56 then
+      long_note[s[3]] = n
+    end
+    local set = grammar.gaps(s[1], s[3])
+    if set then
+      gapped = gapped + 1
+      local words, prev = 0, nil
+      for i = 1, #s[1] do
+        if set[i] and not prev then
+          words = words + 1
+        end
+        prev = set[i]
+      end
+      if words > 3 then
+        too_many[#too_many + 1] = s[1]
+      end
+    end
+  end
+  lib.check("a rule for every grammar point", vim.tbl_isempty(no_note), vim.inspect(vim.tbl_keys(no_note)))
+  lib.check("rules fit the row (56 columns)", vim.tbl_isempty(long_note), vim.inspect(long_note))
+  lib.check("gaps in 410+ of the sentences", gapped >= 410, gapped .. " of " .. #all_sentences)
+  lib.check("at most 3 gaps a sentence", #too_many == 0, vim.inspect(too_many))
+  local g3 = grammar.gaps("If I had known, I would have called you.", "third conditional")
+  local shown = {}
+  for i = 1, #"If I had known, I would have called you." do
+    shown[i] = g3 and g3[i] and "_" or ("If I had known, I would have called you."):sub(i, i)
+  end
+  lib.check(
+    "third conditional: if, had, would hidden",
+    table.concat(shown) == "__ I ___ known, I _____ have called you.",
+    table.concat(shown)
+  )
+
+  -- paragraphs: 4 lines each at this width, plain ASCII, whole sentences
+  local para_bad = {}
+  for _, p in ipairs(require "typr.constants.paragraphs") do
+    local lines, cur = 0, ""
+    for w in p[1]:gmatch "%S+" do
+      local try = cur == "" and w or (cur .. " " .. w)
+      if #try > state.w_with_pad - 2 then
+        lines, cur = lines + 1, w
+      else
+        cur = try
+      end
+    end
+    if lines + 1 ~= 4 or not p[1]:match "^[%w%p ]+$" or not p[1]:match "[%.!?]$" then
+      para_bad[#para_bad + 1] = p[1]:sub(1, 30)
+    end
+  end
+  lib.check("paragraphs: 4 lines each, ASCII, end a sentence", #para_bad == 0, vim.inspect(para_bad))
+
+  -- gaps: hidden words, the answer and the rule once it's over ------------
+  local spx = require "typr.plus.shared"
+  vim.g.typr_level = nil
+  vim.cmd "TyprTest gaps"
+  vim.wait(150)
+  local gline = state.default_lines[1]
+  lib.check("gaps: mode and mask", state.config.mode == "gaps" and spx.mask and spx.mask.style == "gap")
+  local words_row_text = ui_text()
+  lib.check("gaps: _ where the words are hidden", words_row_text:find("__", 1, true) ~= nil, words_row_text)
+  local topic_entry = spx.sentence
+  local rule = grammar.note(topic_entry[3])
+  lib.check(
+    "gaps: level and point shown, the rule not yet",
+    words_row_text:find(topic_entry[3], 1, true) ~= nil and words_row_text:find(rule, 1, true) == nil,
+    words_row_text
+  )
+  local n_spoken = #spoken
+  vim.api.nvim_feedkeys("i" .. gline, "tx", false)
+  vim.wait(300)
+  local gdone = ui_text()
+  lib.check("gaps: finished", state.finished == true)
+  lib.check("gaps: the answer shown", gdone:find(gline:sub(1, 20), 1, true) ~= nil, gdone)
+  lib.check("gaps: the rule after", gdone:find(rule:sub(1, 20), 1, true) ~= nil, gdone)
+  lib.check("gaps: every gap right", gdone:find("every gap right", 1, true) ~= nil, gdone)
+  lib.check("voice: the sentence read after", #spoken == n_spoken + 1 and spoken[#spoken].text == gline)
+  -- (a pasted-speed test says "not recorded" there instead)
+  local was_outlier = spx.result.outlier
+  spx.result.outlier = nil
+  local third = table.concat(vim.tbl_map(function(c)
+    return c[1]
+  end, require("typr.plus.ui").notes()[3] or {}))
+  spx.result.outlier = was_outlier
+  lib.check("shadowing: say it aloud", third:find("say it aloud", 1, true) ~= nil, third)
+  local gt = grammar.data().topics[topic_entry[3]]
+  lib.check("grammar record: the point counted", gt and gt.n >= 1 and gt.gaps > 0 and gt.gaps_ok == gt.gaps)
+
+  -- a wrong gap: kept as typed (not refused), back for review, x offered
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+  vim.wait(150)
+  local wline = state.default_lines[1]
+  local first_gap
+  for i = 1, #wline do
+    if spx.mask.at[i] then
+      first_gap = first_gap or i
+    end
+  end
+  local wrong_ch = wline:sub(first_gap, first_gap) == "q" and "z" or "q"
+  local typed_w = wline:sub(1, first_gap - 1) .. wrong_ch .. wline:sub(first_gap + 1)
+  vim.api.nvim_feedkeys("i" .. typed_w, "tx", false)
+  vim.wait(300)
+  local wdone = ui_text()
+  lib.check("gaps: a wrong gap letter is taken", state.finished == true, typed_w)
+  lib.check("gaps: n/m letters right", wdone:find("letters right", 1, true) ~= nil, wdone)
+  lib.check("gaps: back for review", vim.tbl_contains(grammar.due(), wline), vim.inspect(grammar.due()))
+  lib.check("footer: x fix", wdone:find(" fix 1", 1, true) ~= nil, wdone)
+  local missed = spx.missed_words[1]
+
+  -- x: the missed word 3 times; then back to gaps
+  vim.api.nvim_feedkeys("x", "tx", false)
+  vim.wait(150)
+  lib.check(
+    "x: the missed word, 3 times",
+    state.config.mode == "replay" and state.default_lines[1] == (missed .. " " .. missed .. " " .. missed),
+    vim.inspect { state.config.mode, state.default_lines[1], missed }
+  )
+  vim.api.nvim_feedkeys("i" .. state.default_lines[1], "tx", false)
+  vim.wait(300)
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+  vim.wait(150)
+  lib.check("after the replay: gaps again", state.config.mode == "gaps", state.config.mode)
+
+  -- a gap word typed too short / too long: the rest stays aligned
+  local function last_gap_end()
+    local ge
+    for i = 1, #state.default_lines[1] do
+      if spx.mask.at[i] and not spx.mask.at[i + 1] then
+        ge = ge or i
+      end
+    end
+    return ge
+  end
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+  vim.wait(150)
+  local aline, ge = state.default_lines[1], last_gap_end()
+  -- short: the first gap word without its last letter, then what follows
+  local short = aline:sub(1, ge - 1) .. aline:sub(ge + 1)
+  vim.api.nvim_feedkeys("i" .. short, "tx", false)
+  vim.wait(300)
+  lib.check(
+    "gaps: a short word fills ~, the rest stays right",
+    state.finished and spx.result.gaps[1] == spx.result.gaps[2] - 1,
+    vim.inspect { short, state.finished, spx.result and spx.result.gaps }
+  )
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+  vim.wait(150)
+  aline, ge = state.default_lines[1], last_gap_end()
+  local long = aline:sub(1, ge) .. "zz" .. aline:sub(ge + 1)
+  vim.api.nvim_feedkeys("i" .. long, "tx", false)
+  vim.wait(300)
+  lib.check(
+    "gaps: extra letters dropped, the word marked wrong",
+    state.finished and spx.result.gaps[1] == spx.result.gaps[2] - 1,
+    vim.inspect { long, state.finished, spx.result and spx.result.gaps }
+  )
+
+  -- review: a due sentence comes back (share 1 for the check; earlier
+  -- tests left others due)
+  grammar.data().review = { [wline] = grammar.data().review[wline] }
+  grammar.review_share, grammar.review_gap = 1, 0
+  vim.api.nvim_feedkeys(vim.keycode "<C-r>", "tx", false)
+  vim.wait(150)
+  lib.check(
+    "review: the missed sentence back, marked",
+    state.default_lines[1] == wline and spx.review_hit and ui_text():find("review", 1, true) ~= nil,
+    vim.inspect { state.default_lines[1], wline }
+  )
+  vim.api.nvim_feedkeys("i" .. wline, "tx", false)
+  vim.wait(300)
+  local rv = grammar.data().review[wline]
+  lib.check("right this time: box 2, due tomorrow", rv and rv.box == 2 and rv.due > os.date "%Y-%m-%d", vim.inspect(rv))
+  grammar.review_share, grammar.review_gap = 0, 5
+
+  -- dictation: spoken, letters hidden, everything you type taken
+  vim.cmd "TyprTest dictation"
+  vim.wait(150)
+  local dline = state.default_lines[1]
+  lib.check("dictation: the sentence spoken", spoken[#spoken].text == dline and not spoken[#spoken].slow)
+  local dui = ui_text()
+  lib.check(
+    "dictation: no letters shown",
+    dui:find(dline:sub(1, 12), 1, true) == nil and dui:find("···", 1, true) ~= nil,
+    dui
+  )
+  vim.api.nvim_feedkeys("i" .. vim.keycode "<C-s>", "tx", false)
+  vim.wait(50)
+  lib.check("C-s: again, slower", spoken[#spoken].text == dline and spoken[#spoken].slow == true)
+  vim.api.nvim_buf_set_lines(state.buf, row - 1, row, false, { "  " })
+  vim.api.nvim_win_set_cursor(state.win, { row, state.xpad })
+  vim.api.nvim_feedkeys("i" .. dline, "tx", false)
+  vim.wait(300)
+  local ddone = ui_text()
+  lib.check("dictation: heard every word", ddone:find("heard every word", 1, true) ~= nil, ddone)
+  vim.api.nvim_feedkeys("A", "tx", false)
+  lib.check("A: slowly", spoken[#spoken].slow == true)
+  vim.api.nvim_feedkeys("v", "tx", false)
+  lib.check("v: voice off", vim.g.typr_voice == false)
+  vim.api.nvim_feedkeys("v", "tx", false)
+
+  -- steadiness: even speeds high, uneven low
+  lib.check("steadiness", spx.steadiness { 60, 60, 60, 60 } == 100 and spx.steadiness { 20, 100, 20, 100 } < 50)
+  lib.check("steadiness: too few words", spx.steadiness { 50, 60 } == nil)
+
+  -- the weakest point: one never tried first
+  local w1 = grammar.weakest()
+  lib.check("weakest: a point not tried yet", not grammar.data().topics[w1], w1)
+
+  -- daily plan: the weak point's sentences, a passage resizes, done is kept
+  local plus = require "typr.plus"
+  vim.g.typr_daily = { { mode = "phrases", topic = "weak" }, { mode = "passage" } }
+  vim.cmd "TyprTest daily"
+  vim.wait(150)
+  local plan_topic = spx.routine and spx.routine.topic
+  lib.check(
+    "daily: step 1, the weak point",
+    plan_topic and spx.sentence[3] == plan_topic and ui_text():find("daily 1/2", 1, true) ~= nil,
+    vim.inspect { plan_topic, spx.sentence, ui_text():match "daily[^\n]*" }
+  )
+  vim.api.nvim_feedkeys("i" .. state.default_lines[1], "tx", false)
+  vim.wait(300)
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+  vim.wait(200)
+  lib.check(
+    "daily: step 2, a paragraph on 4 lines",
+    state.config.mode == "passage" and state.linecount == 4 and #state.default_lines == 4,
+    vim.inspect { state.config.mode, state.linecount }
+  )
+  lib.check("passage: level and kind shown", ui_text():find(spx.sentence[3], 1, true) ~= nil)
+  vim.api.nvim_feedkeys("D", "tx", false) -- stop it
+  vim.wait(200)
+  lib.check(
+    "D again: plan stopped, back to 1 line",
+    spx.routine == nil and state.linecount == 1 and spx.force_topic == nil,
+    vim.inspect { state.linecount, spx.force_topic }
+  )
+  vim.g.typr_daily = { { mode = "phrases" } }
+  plus.daily()
+  vim.wait(100)
+  vim.api.nvim_feedkeys("i" .. state.default_lines[1], "tx", false)
+  vim.wait(300)
+  lib.check("daily plan done", ui_text():find("daily plan done", 1, true) ~= nil, ui_text())
+  local _, plan_today = grammar.plans(7)
+  lib.check("plan kept for today", plan_today == true)
+  vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)
+  vim.wait(150)
+  vim.g.typr_daily = nil
+  vim.cmd "TyprTest sentences"
+  vim.wait(100)
+  lib.check("sentences: the rule shown", ui_text():find(grammar.note(spx.sentence[3]):sub(1, 15), 1, true) ~= nil)
 
   -- ? lists every key; any key closes it
   vim.api.nvim_feedkeys("?", "tx", false)

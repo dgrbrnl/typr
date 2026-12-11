@@ -7,6 +7,7 @@
 --   pairs    letter-pair timing: total ms and count per pair ("th")
 --   keys     all-time right / wrong per expected letter
 --   days     WPM total and test count per day (all modes), for the trend
+--   grammar  per grammar point and review boxes (lua/typr/plus/grammar.lua)
 -- Results over 300 WPM are not recorded (pasted text, test runs).
 local M = {}
 
@@ -67,7 +68,8 @@ end
 -- One finished test. acc: shared.acc; misses: shared.miss.by; timeline:
 -- ms per letter index of the text (non-timed) or nil.
 function M.record(key, r)
-  if r.wpm > M.max_wpm then
+  -- (a test scored in no time: WPM is NaN or infinite, and JSON can't hold it)
+  if r.wpm ~= r.wpm or r.wpm > M.max_wpm then
     return false
   end
   local data, m = M.load(), M.mode(key)
@@ -75,7 +77,7 @@ function M.record(key, r)
   m.sum_wpm, m.sum_acc = m.sum_wpm + r.wpm, m.sum_acc + r.accuracy
   m.best = math.max(m.best, r.wpm)
   local today = os.date "%Y-%m-%d"
-  table.insert(m.recent, { wpm = r.wpm, acc = r.accuracy, secs = r.secs, date = today })
+  table.insert(m.recent, { wpm = r.wpm, acc = r.accuracy, secs = r.secs, date = today, steady = r.steady })
   local d = data.days[today] or { wpm = 0, n = 0 }
   d.wpm, d.n = d.wpm + r.wpm, d.n + 1
   data.days[today] = d

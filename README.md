@@ -41,15 +41,34 @@ Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
   weakest keys and slowest letter pairs), code (lines or blocks from the git
   repo Neovim runs in; `f` language, `>` indentation), symbols, shell (your zsh
   history, secrets filtered), names (identifiers from your code), numbers,
-  passage (4 lines), writing (sentences from your Markdown).
+  passage (a 4-line paragraph: an email, opinion or story, B1-C1), writing
+  (sentences from your Markdown).
   `:TyprTest {type} [seconds]`, or `m` in the window for a menu.
+- **English practice** (`lua/typr/plus/grammar.lua`):
+  - the rule of each grammar point is shown with its sentence;
+  - **gaps**: the grammar words are hidden (`_`), you type the whole sentence,
+    then see the answer and the rule;
+  - **dictation**: the sentence is spoken (macOS `say`, `espeak-ng`,
+    `spd-say`, Windows System.Speech) and not shown; `C-s` while typing
+    hears it again, slower every other time;
+  - **shadowing**: after a sentence it is read aloud for you to repeat
+    (`v` on / off, `a` hear it, `A` slowly);
+  - **review**: a sentence you got wrong comes back in the same session, then
+    after 1, 3 and 7 days;
+  - `:TyprProgress` lists the grammar points practised, the weakest ones and
+    how many sentences are due.
+- **Missed words** (`x` after a test): the words you got wrong, 3 times each.
+- **Daily plan** (`D`, `:TyprTest daily`, about 5 minutes): a drill, your
+  weakest grammar point (sentences, then gaps), dictation, a paragraph, 30 s
+  timed. Days done show in `:TyprProgress`.
 - **Length**: one text, or 15 / 30 / 60 s timed (`l`).
 - **Stop on error** (`e`): a wrong key is refused and counted as a miss.
 - **Pace caret** (`t`, `T`): a tinted letter moving at a target WPM from your
   first key; auto pace = the mode's average + 5, raised after 3 accurate tests
   at or above it. On a retried text (`r`) it replays your best run (ghost).
 - **Live line**: time, WPM, misses on every key. **Result**: WPM, accuracy,
-  speed per word, a keyboard of the misses, slowest pairs.
+  speed per word, steadiness (how even it was), a keyboard of the misses,
+  slowest pairs.
 - **Warm-up** (`W`), **daily goal and streak**, **`:TyprProgress`** (per-mode
   stats, 3-week trend, weakest keys, slowest pairs, all-time misses).
 - `?` in the test window lists every key.
@@ -57,10 +76,14 @@ Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
 Switches are globals: `typr_pace_wpm` ("auto", a number, 0), `typr_stop_on_error`,
 `typr_capitals`, `typr_weak_keys`, `typr_level`, `typr_duration`, `typr_daily_goal`,
 `typr_pace_min_accuracy`, `typr_code_dirs`, `typr_code_lang`, `typr_code_indent`,
-`typr_warmup`, `typr_ghost`. Stats per mode: `stdpath("data")/typr_plus.json`.
+`typr_warmup`, `typr_daily`, `typr_ghost`, `typr_voice` (false: no reading
+aloud after a sentence), `typr_voice_name`, `typr_say` (a function(text, slow)
+that speaks instead). Stats per mode and the grammar record:
+`stdpath("data")/typr_plus.json`.
 
-Word list: Monkeytype english_1k. Sentences: written for this fork, grouped
-by grammar point (`lua/typr/constants/sentences.lua`).
+Word list: Monkeytype english_1k. Sentences, paragraphs and grammar notes:
+written for this fork (`lua/typr/constants/sentences.lua`, `paragraphs.lua`,
+`grammar.lua`).
 
 Tests: `tests/run.sh` (headless; clones volt into `.tests/` on first run),
 also run by GitHub Actions on every push.

@@ -29,17 +29,38 @@ local function length_chip(line)
   end
 end
 
--- The row between the header and the text: in sentences mode the level and
--- grammar point of the sentence, and the level filter (g) when one is set.
+local topic_modes = { phrases = true, gaps = true, dictation = true, passage = true }
+
+-- The row between the header and the text: the level and grammar point of
+-- the sentence (a paragraph: its kind), "review" when it came back, the
+-- level filter (g); the grammar rule in sentences mode, and in gaps /
+-- dictation once the test is over (before, it would give the answer away).
 function M.topic()
   local state = S.state()
   local s = S.sentence
-  if state.config.mode ~= "phrases" or not s then
+  if not topic_modes[state.config.mode] or not s then
     return { {} }
   end
   local line = { { "  " }, { s[2], "ExBlue" }, { " · " .. s[3], "CommentFg" } }
+  if S.review_hit then
+    line[#line + 1] = { "  ↻ review", "ExYellow" }
+  end
   if vim.g.typr_level then
-    line[#line + 1] = { "   (" .. vim.g.typr_level .. " only)", "CommentFg" }
+    line[#line + 1] = { "  (" .. vim.g.typr_level .. " only)", "CommentFg" }
+  end
+  local note = state.config.mode ~= "passage" and require("typr.plus.grammar").note(s[3])
+  if note and (state.config.mode == "phrases" or state.finished) then
+    local used = 0
+    for _, ch in ipairs(line) do
+      used = used + vim.api.nvim_strwidth(ch[1])
+    end
+    local room = state.w_with_pad - used - 3
+    if room >= 12 then
+      if vim.api.nvim_strwidth(note) > room then
+        note = vim.fn.strcharpart(note, 0, room - 1) .. "…"
+      end
+      line[#line + 1] = { "   " .. note, state.finished and "ExGreen" or "ExLightGrey" }
+    end
   end
   return { line }
 end
@@ -50,12 +71,21 @@ function M.header()
   local inner = state.w - (state.xpad * 2) - 4
   local paced = pace.on()
   local right
+  local voice = require "typr.plus.voice"
   if c.mode == "phrases" then
     chip(line, "p", "Sentences", true)
     chip(line, "t", pace.label(), paced)
     chip(line, "e", "Stop", vim.g.typr_stop_on_error)
     chip(line, "w", "Weak keys", vim.g.typr_weak_keys)
+    chip(line, "v", "Voice", voice.on())
     length_chip(line)
+  elseif c.mode == "gaps" or c.mode == "dictation" then
+    chip(line, "p", c.mode == "gaps" and "Gaps" or "Dictation", true)
+    chip(line, "t", pace.label(), paced)
+    chip(line, "v", "Voice", voice.on())
+    length_chip(line)
+    -- (no stop on error here: what you type is the answer)
+    right = c.mode == "dictation" and "C-s hear again" or "type the whole sentence"
   elseif c.mode == "code" then
     chip(line, "p", "Code", true)
     chip(line, "f", vim.g.typr_code_lang or "all", true)
@@ -92,7 +122,10 @@ function M.header()
     length_chip(line)
   end
   if S.routine then
-    right = ("warm-up %d/%d"):format(S.routine.i, #S.routine.steps)
+    right = ("%s %d/%d"):format(S.routine.kind == "daily" and "daily" or "warm-up", S.routine.i, #S.routine.steps)
+    if S.force_topic then
+      right = right .. " · " .. S.force_topic
+    end
   end
   line[#line + 1] = { "_pad_" }
   if right then
@@ -105,7 +138,8 @@ function M.header()
     local room = inner - used - 1
     if room >= 6 then
       if vim.api.nvim_strwidth(right) > room then
-        right = "…" .. right:sub(-(room - 1))
+        -- a file path keeps its end; a routine its step count
+        right = S.routine and (vim.fn.strcharpart(right, 0, room - 1) .. "…") or ("…" .. right:sub(-(room - 1)))
       end
       line[#line + 1] = { right, S.routine and "ExYellow" or "CommentFg" }
     end
@@ -153,6 +187,28 @@ function M.avg_best(data)
   return ("avg %d · best %d"):format((data.wpm or {}).avg or 0, (data.wpm or {}).max or 0)
 end
 
+-- At most 10 blocks: a long text's word speeds averaged in groups.
+function M.speed_line()
+  local sp = S.result and S.result.speeds
+  if not sp or #sp < 2 then
+    return ""
+  end
+  local n = 10
+  if #sp > n then
+    local out = {}
+    for i = 1, n do
+      local a, b = math.floor((i - 1) * #sp / n) + 1, math.floor(i * #sp / n)
+      local sum = 0
+      for k = a, b do
+        sum = sum + sp[k]
+      end
+      out[i] = sum / (b - a + 1)
+    end
+    sp = out
+  end
+  return "  " .. S.sparkline(sp)
+end
+
 -- What goes beside the keyboard, one list of chunks per row.
 function M.notes()
   local res, out = S.result or {}, {}
@@ -166,7 +222,17 @@ function M.notes()
       out[1][#out[1] + 1] = { "×" .. missed[i][2], "CommentFg" }
     end
   end
-  if res.slow and #res.slow > 0 then
+  local mode = S.state().config.mode
+  if res.gaps and res.gaps[2] > 0 then
+    local ok_, all = res.gaps[1], res.gaps[2]
+    out[2] = ok_ == all and { { "every gap right ✓", "ExGreen" } }
+      or { { "gaps ", "CommentFg" }, { ("%d/%d"):format(ok_, all), "ExYellow" }, { " letters right", "CommentFg" } }
+  elseif mode == "dictation" then
+    out[2] = #S.missed_words == 0 and { { "heard every word ✓", "ExGreen" } } or { { "misheard ", "CommentFg" } }
+    for i = 1, math.min(#S.missed_words, 4) do
+      out[2][#out[2] + 1] = { S.missed_words[i] .. " ", "ExRed" }
+    end
+  elseif res.slow and #res.slow > 0 then
     out[2] = { { "slow  ", "CommentFg" } }
     for _, p in ipairs(res.slow) do
       out[2][#out[2] + 1] = { p[1], "ExYellow" }
@@ -176,13 +242,18 @@ function M.notes()
   local third = {}
   if res.routine_done then
     local r = res.routine_done
-    third = { { ("warm-up done · %d tests · %d wpm · %d%%"):format(r.n, r.wpm, r.acc), "ExGreen" } }
+    local what = r.kind == "daily" and "daily plan done" or "warm-up done"
+    third = { { ("%s · %d tests · %d wpm · %d%%"):format(what, r.n, r.wpm, r.acc), "ExGreen" } }
   elseif res.ghost_beaten then
     third = { { "new best on this text", "ExGreen" } }
   elseif res.raised then
     third = { { "pace ↑ " .. res.raised, "ExYellow" } }
   elseif res.outlier then
     third = { { "not recorded (over 300 wpm)", "CommentFg" } }
+  elseif (res.reviews or 0) > 0 then
+    third = { { "↻ back for review soon", "ExYellow" } }
+  elseif topic_modes[mode] and mode ~= "passage" then
+    third = { { "now say it aloud", "ExBlue" }, { " · a hear · A slow", "CommentFg" } }
   end
   out[3] = third
   return out
@@ -222,14 +293,12 @@ function M.stats()
   local box = {
     { " WPM ", "PmenuSel" },
     { " " .. st.wpm .. " ", "Visual" },
-    { "   Accuracy " },
+    { "  Accuracy " },
     { st.accuracy .. "%", st.accuracy >= 95 and "ExGreen" or "ExYellow" },
     { "   " .. state.secs .. "s" },
-    -- speed word by word: where it dipped
-    {
-      (S.result and S.result.speeds and #S.result.speeds > 1) and ("   " .. S.sparkline(S.result.speeds)) or "",
-      "ExBlue",
-    },
+    -- speed word by word: where it dipped; how even it was
+    { M.speed_line(), "ExBlue" },
+    { (S.result and S.result.steady) and (" steady " .. S.result.steady .. "%") or "", "CommentFg" },
     { "_pad_" },
     { M.avg_best(data), "CommentFg" },
   }
@@ -273,17 +342,37 @@ function M.mappings()
     key(line, "⏎", "new")
   end
   key(line, "r", "retry")
+  if state.finished and #S.missed_words > 0 then
+    key(line, "x", "fix " .. math.min(#S.missed_words, 8))
+  end
+  if state.finished and topic_modes[state.config.mode] then
+    key(line, "a", "hear")
+  end
   key(line, "q", "quit")
   line[#line + 1] = { "_pad_" }
   local today, streak = progress.daily()
   local goal = progress.goal()
-  line[#line + 1] = { ("today %d/%d"):format(today, goal), today >= goal and "ExGreen" or "CommentFg" }
+  local right = { { ("today %d/%d"):format(today, goal), today >= goal and "ExGreen" or "CommentFg" } }
   if today >= goal then
-    line[#line + 1] = { " ✓", "ExGreen" }
+    right[#right + 1] = { " ✓", "ExGreen" }
   end
   if streak > 0 then
-    line[#line + 1] = { (" · %d-day streak"):format(streak), "CommentFg" }
+    right[#right + 1] = { (" · %d-day streak"):format(streak), "CommentFg" }
   end
+  -- the streak goes first when the keys need the room
+  local function width(chunks)
+    local w = 0
+    for _, ch in ipairs(chunks) do
+      if ch[1] ~= "_pad_" then
+        w = w + vim.api.nvim_strwidth(ch[1])
+      end
+    end
+    return w
+  end
+  if width(line) + width(right) > state.w_with_pad and #right > 1 then
+    right[#right] = nil
+  end
+  vim.list_extend(line, right)
   return { require("volt.ui").hpad(line, state.w_with_pad) }
 end
 

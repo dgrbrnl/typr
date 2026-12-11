@@ -113,7 +113,7 @@ M.open = function()
         return
       end
 
-      state.ui_lines[words_row] = utils.gen_lines_diff(default_line, curline)
+      state.ui_lines[words_row] = utils.gen_lines_diff(default_line, curline, words_row)
 
       api.nvim_buf_set_extmark(state.buf, state.ns, line, 0, {
         virt_text = state.ui_lines[words_row],

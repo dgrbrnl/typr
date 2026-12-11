@@ -272,7 +272,7 @@ function M.numbers(state)
   end)
 end
 
--- passage: whole sentences, wrapped over n lines ---------------------------
+-- passage fallback (no paragraph fits n lines): whole sentences, wrapped -----
 
 function M.passage(state, n)
   local sentences, words = require "typr.constants.sentences", {}

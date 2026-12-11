@@ -112,6 +112,10 @@ function M.draw(state)
   -- the letter keeps its own colour: not typed yet, typed right, typed wrong
   local typed = S.typed(state)
   local group, text = "TyprPaceUntyped", char
+  -- gaps / dictation: the caret doesn't give a hidden letter away
+  if n >= #typed and S.masked(#S.chars(whole:sub(1, n)) + 1) then
+    text = S.glyph(char)
+  end
   if n < #typed then
     text = typed:match(utf8_char, n + 1) or char
     group = text == char and "TyprPaceRight" or "TyprPaceWrong"

@@ -153,12 +153,20 @@ M.gen_default_lines = function()
     table.insert(ui_lines, line)
   end
 
+  -- gaps / dictation: the hidden letters masked from the start
+  local S = plus()
+  if S.mask then
+    for i, v in ipairs(state.default_lines) do
+      ui_lines[i] = S.rest_chunks(state, i, S.chars(v), 1)
+    end
+  end
+
   state.ui_lines = ui_lines
 end
 
 -- Typed against expected, per character (an accented letter is 2 bytes;
 -- comparing bytes could split it between colours).
-M.gen_lines_diff = function(line, userline)
+M.gen_lines_diff = function(line, userline, row)
   local S = plus()
   local exp, typ = S.chars(line), S.chars(userline)
   local result = {}
@@ -172,7 +180,8 @@ M.gen_lines_diff = function(line, userline)
       result[#result + 1] = { shown, status }
     end
   end
-  result[#result + 1] = { table.concat(exp, "", #typ + 1), "commentfg" }
+  -- the rest; gaps / dictation hide letters of it
+  vim.list_extend(result, S.rest_chunks(state, row or 1, exp, #typ + 1))
   return result
 end
 
@@ -291,7 +300,11 @@ M.start_timer = function()
     1000,
     vim.schedule_wrap(function()
       state.secs = state.secs + 1
-      volt.redraw(state.buf, "stats")
+      -- a tick queued before the test ended: the window is being resized
+      -- for the result (redrawing now hits rows that don't exist yet)
+      if not state.finished then
+        volt.redraw(state.buf, "stats")
+      end
     end)
   )
 end
