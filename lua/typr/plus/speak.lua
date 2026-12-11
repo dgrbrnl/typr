@@ -548,15 +548,19 @@ local function loud_path(path)
   return (path:gsub("%.wav$", "")) .. ".loud.wav"
 end
 
--- The player: mpv kept running while typr is open, its audio output held
--- open (it plays silence when idle), told what to play over a socket. It
--- starts sound in ~0.15 s, the same every time; afplay opened the
--- Scarlett's output anew for each replay and took 0.7-1.2 s, varying (the
--- late starts), and the device settling as sound began (the breaks).
+-- The player: mpv kept running while typr is open, always playing: a
+-- stream of silence, your recording slotted in and silence after it, all
+-- in one fixed format (48 kHz stereo float), so the audio output is opened
+-- once and never again. Bluetooth headphones (Edgar's Beats) sleep when
+-- nothing plays and lose about a second waking up: with afplay (a new
+-- output per replay, 0.7-1.2 s) and with an idle mpv that was the break a
+-- second in. Now the replay starts in a few ms. The model's voice plays
+-- through it too (voice.lua).
 -- Without mpv (vim.g.typr_player = "afplay" too) afplay / paplay / aplay
 -- / ffplay as before.
 local mpv = { sock = nil, proc = nil, pipe = nil, connecting = nil, queue = {}, pending = nil, timer = nil }
 M.mpv = mpv
+M.silence = "av://lavfi:anullsrc=r=48000:cl=stereo" -- what it plays between replays
 
 -- A wav file's length in seconds (from its header), or nil.
 function M.wav_duration(path)
@@ -596,7 +600,7 @@ local function mpv_events(data)
   mpv.buf = (mpv.buf or "") .. data
   for line in mpv.buf:gmatch "([^\n]*)\n" do
     local ok, ev = pcall(vim.json.decode, line)
-    if ok and type(ev) == "table" and ev.event == "playback-restart" and mpv.pending then
+    if ok and type(ev) == "table" and (ev.event == "playback-restart" or ev.event == "file-loaded") and mpv.pending then
       -- sound has started: done when the file's length has played
       local p = mpv.pending
       mpv.pending = nil
@@ -637,10 +641,15 @@ function M.player_start(cb)
     "--no-video",
     "--no-terminal",
     "--no-config",
-    "--audio-stream-silence=yes",
+    "--gapless-audio=yes",
+    "--audio-samplerate=48000",
+    "--audio-channels=stereo",
+    "--audio-format=float",
     "--cache=no",
     "--input-ipc-server=" .. mpv.sock,
     "--volume=" .. tostring(vim.g.typr_player_volume or 100),
+    vim.g.typr_player_log and ("--log-file=" .. vim.g.typr_player_log) or "--no-msg-color",
+    M.silence,
   }, {}, function()
     vim.schedule(function()
       mpv.proc, mpv.pipe = nil, nil
@@ -728,7 +737,15 @@ local function play_with(cmd_path, on_done, mine)
   return ok
 end
 
-local function play(path, on_done)
+local play -- (forward)
+
+-- Play any wav through the player (the model's voice too). gen: stop()
+-- or another play cancels its on_done.
+function M.play_file(path, on_done)
+  return play(path, on_done)
+end
+
+play = function(path, on_done)
   if player then
     pcall(player.kill, player, 15)
     player = nil
@@ -740,6 +757,7 @@ local function play(path, on_done)
       return
     end
     if ready and mpv_send { "loadfile", path, "replace" } then
+      mpv_send { "loadfile", M.silence, "append" } -- (and back to silence after it)
       mpv.pending = { gen = mine, secs = M.wav_duration(path), on_done = on_done or function() end }
       return
     end
@@ -752,7 +770,7 @@ end
 function M.stop_playback()
   play_gen = play_gen + 1
   mpv.pending = nil
-  mpv_send { "stop" }
+  mpv_send { "loadfile", M.silence, "replace" } -- (silence: the output stays open)
   if player then
     pcall(player.kill, player, 15)
     player = nil

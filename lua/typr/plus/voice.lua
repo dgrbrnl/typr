@@ -15,6 +15,10 @@ local gen = 0 -- a say that was stopped or replaced doesn't call its on_done
 
 function M.stop()
   gen = gen + 1
+  if M.playing then
+    M.playing = false
+    require("typr.plus.speak").stop_playback()
+  end
   if proc then
     pcall(proc.kill, proc, 15)
     proc = nil
@@ -65,6 +69,68 @@ end
 -- Speak text (slow: about two thirds of the speed); on_done() once it has
 -- been said (not when stopped). Returns false when nothing can speak (one
 -- warning per session).
+-- macOS with typr's player (mpv): the voice is rendered to a file (say -o,
+-- ~1.1 s) and played through the player, whose output stays open, so
+-- Bluetooth headphones never wake up mid-word. prepare() renders it early,
+-- when the sentence appears, so it is ready when the coach reads it.
+local rendered = {} -- key → { path, ready, waiting = { cb } }
+
+local function via_player()
+  return vim.fn.has "mac" == 1
+    and vim.fn.executable "say" == 1
+    and vim.g.typr_player ~= "afplay"
+    and vim.fn.executable "mpv" == 1
+end
+
+local function key_of(text, slow)
+  return (slow and "s|" or "n|") .. text
+end
+
+function M.prepare(text, slow, cb)
+  if not via_player() or type(vim.g.typr_say) == "function" then
+    return cb and cb(nil)
+  end
+  local k = key_of(text, slow)
+  local r = rendered[k]
+  if r and r.ready then
+    return cb and cb(r.path)
+  end
+  if r then
+    if cb then
+      table.insert(r.waiting, cb)
+    end
+    return
+  end
+  r = { path = vim.fn.tempname() .. ".wav", waiting = { cb } }
+  rendered[k] = r
+  local cmd = { "say", "-r", tostring(slow and M.rate.slow or M.rate.normal) }
+  if vim.g.typr_voice_name then
+    vim.list_extend(cmd, { "-v", vim.g.typr_voice_name })
+  end
+  vim.list_extend(cmd, { "--file-format=WAVE", "--data-format=LEI16@22050", "-o", r.path, "--", text })
+  local function settle(ok)
+    r.ready = ok
+    if not ok then
+      rendered[k] = nil
+    end
+    local w = r.waiting
+    r.waiting = {}
+    for _, f in ipairs(w) do
+      if f then
+        f(ok and r.path or nil)
+      end
+    end
+  end
+  local okp = pcall(vim.system, cmd, {}, function(out)
+    vim.schedule(function()
+      settle(out.code == 0 and vim.uv.fs_stat(r.path) ~= nil)
+    end)
+  end)
+  if not okp then
+    settle(false)
+  end
+end
+
 function M.say(text, slow, on_done)
   if not text or text == "" then
     return false
@@ -77,6 +143,25 @@ function M.say(text, slow, on_done)
     if on_done then
       vim.schedule(on_done)
     end
+    return true
+  end
+  if via_player() then
+    M.prepare(text, slow, function(path)
+      if mine ~= gen then
+        return
+      end
+      if path then
+        M.playing = true
+        require("typr.plus.speak").play_file(path, function()
+          M.playing = false
+          if mine == gen and on_done then
+            on_done()
+          end
+        end)
+      elseif on_done then
+        on_done()
+      end
+    end)
     return true
   end
   local cmd, env = M.command(text, slow)

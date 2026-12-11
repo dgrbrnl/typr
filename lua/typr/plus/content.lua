@@ -730,6 +730,17 @@ function M.build(utils, state)
         vim.schedule(function()
           require("typr.plus.voice").say(text)
         end)
+      elseif name == "phrases" or name == "gaps" or name == "collocations" then
+        -- the coach reads it after the typing: rendered now, ready by then
+        -- (and the slow one, for a second try)
+        local text = table.concat(lines)
+        vim.schedule(function()
+          if require("typr.plus").coach_on() then
+            local voice = require "typr.plus.voice"
+            voice.prepare(text, false)
+            voice.prepare(text, true)
+          end
+        end)
       end
       return lines
     end
