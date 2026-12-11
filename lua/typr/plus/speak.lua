@@ -242,25 +242,151 @@ function M.play_cmd(path)
   end
 end
 
--- The copy R plays: cleaned and brought to speaking loudness. A mic with
--- low gain records far below it (-40 dB on a Scarlett at its default),
--- which whisper still understands but a plain playback leaves inaudible.
---   denoise  rumble under 80 Hz cut, then an FFT noise reduction that learns
---            the background (ffmpeg afftdn, strength vim.g.typr_denoise, 12
---            dB; false: off): about 15 dB less hiss between the words
---   level    -16 LUFS (ffmpeg loudnorm)
--- Only for listening: whisper gets the recording as it is (it heard a
--- denoised one worse: "or" for "However").
+-- The copy R plays: cleaned and brought to speaking loudness (playback only:
+-- whisper gets the recording as it is; it heard a denoised one worse). On
+-- Edgar's recording (fan, mic at low gain) the voice went from 15 dB over the
+-- background (raw) to 18 (afftdn alone) to 32 dB with this chain:
+--   highpass 80 Hz       rumble
+--   bandreject ...       the fan's own tones, found by :TyprNoise (none until
+--                        you run it once in silence)
+--   loudnorm -23         even level going in (RNNoise is trained on normal
+--                        speech levels; a -40 dB recording stays noisy)
+--   aresample 48000      RNNoise works at 48 kHz
+--   arnndn               RNNoise: a small neural net that keeps the voice and
+--                        drops steady noise (fans, hum); model
+--                        vim.g.typr_rnnoise_model or
+--                        ~/.local/share/whisper/rnnoise/bd.rnnn (skipped if absent)
+--   afftdn               FFT noise reduction for what is left (strength
+--                        vim.g.typr_denoise, 12 dB; false: no denoising at all)
+--   lowpass 7500 Hz      hiss above speech
+--   agate                only with vim.g.typr_gate = true: mutes the gaps
+--                        (gentle; it can clip soft f / th / h)
+--   loudnorm -16         speaking loudness out
+function M.rnnoise_model()
+  local m = vim.g.typr_rnnoise_model or vim.fn.expand "~/.local/share/whisper/rnnoise/bd.rnnn"
+  return vim.uv.fs_stat(m) and m or nil
+end
+
+function M.notches()
+  local d = require("typr.plus.stats").load()
+  return (d.speak and d.speak.notches) or {}
+end
+
+-- A path inside an ffmpeg filter argument: : , ' \ [ ] ; escaped.
+local function filter_path(p)
+  return (p:gsub("([\\:',%[%];])", "\\%1"))
+end
+
 function M.playback_filter()
   local nr = vim.g.typr_denoise
   local chain = {}
   if nr ~= false then
     chain[#chain + 1] = "highpass=f=80"
+    for _, f in ipairs(M.notches()) do
+      chain[#chain + 1] = ("bandreject=f=%d:t=h:w=%d"):format(f, math.max(6, math.floor(f / 25)))
+    end
+    chain[#chain + 1] = "loudnorm=I=-23:TP=-2:LRA=15"
+    local model = M.rnnoise_model()
+    if model then
+      chain[#chain + 1] = "aresample=48000"
+      chain[#chain + 1] = "arnndn=m=" .. filter_path(model)
+    end
     chain[#chain + 1] = ("afftdn=nr=%d:nf=-60:tn=1"):format(tonumber(nr) or 12)
+    chain[#chain + 1] = "lowpass=f=7500"
+    if vim.g.typr_gate then
+      chain[#chain + 1] = "agate=threshold=0.015:ratio=2:attack=5:release=200"
+    end
   end
   chain[#chain + 1] = "loudnorm=I=-16:TP=-1.5:LRA=11"
   return table.concat(chain, ",")
 end
+
+-- :TyprNoise: a few seconds of the room in silence (fan on, say nothing).
+-- Its tones (a fan's hum and whine: peaks 12 dB over the rest between 40 and
+-- 2,000 Hz) are kept and notched out of every playback. Run it again to
+-- redo it; with nothing found, the notches are cleared.
+function M.read_pcm16(path)
+  local f = io.open(path, "rb")
+  if not f then
+    return nil
+  end
+  local data = f:read "*a"
+  f:close()
+  local pos = data:find("data", 13, true)
+  if not pos then
+    return nil
+  end
+  local samples, i = {}, pos + 8
+  local byte = string.byte
+  while i + 1 <= #data do
+    local lo, hi = byte(data, i, i + 1)
+    local v = hi * 256 + lo
+    samples[#samples + 1] = v >= 32768 and v - 65536 or v
+    i = i + 2
+  end
+  return samples
+end
+
+-- The tones in samples (sr Hz, 16000): frequencies, at most 6, low to high.
+function M.tones(samples, sr)
+  sr = sr or 16000
+  local n = math.min(#samples, sr * 2)
+  local function power(f)
+    local k = 2 * math.cos(2 * math.pi * f / sr)
+    local s1, s2 = 0, 0
+    for i = 1, n do
+      s1, s2 = samples[i] + k * s1 - s2, s1
+    end
+    return s1 * s1 + s2 * s2 - k * s1 * s2 + 1e-9
+  end
+  local fs, db = {}, {}
+  for f = 40, 2000, 5 do
+    fs[#fs + 1] = f
+    db[#db + 1] = 10 * math.log10(power(f))
+  end
+  local sorted = vim.deepcopy(db)
+  table.sort(sorted)
+  local med = sorted[math.floor(#sorted / 2)]
+  local peaks = {}
+  for i = 2, #db - 1 do
+    if db[i] - med > 12 and db[i] >= db[i - 1] and db[i] >= db[i + 1] then
+      peaks[#peaks + 1] = { fs[i], db[i] - med }
+    end
+  end
+  table.sort(peaks, function(a, b)
+    return a[2] > b[2]
+  end)
+  local out = {}
+  for _, p in ipairs(peaks) do
+    local near = false
+    for _, f in ipairs(out) do
+      near = near or math.abs(f - p[1]) < 20
+    end
+    if not near and #out < 6 then
+      out[#out + 1] = p[1]
+    end
+  end
+  table.sort(out)
+  return out
+end
+
+function M.save_tones(tones)
+  local stats = require "typr.plus.stats"
+  local d = stats.load()
+  d.speak = d.speak or {}
+  d.speak.notches = tones
+  d.speak.calibrated = os.date "%Y-%m-%d"
+  stats.save()
+  if M.last_recording then
+    os.remove((M.last_recording:gsub("%.wav$", "")) .. ".loud.wav") -- (made again with the notches)
+  end
+  vim.notify(
+    #tones > 0 and ("typr: fan tones at %s Hz, now cut from playback"):format(table.concat(tones, ", "))
+      or "typr: no fan tones, just broad noise (RNNoise handles that)",
+    vim.log.levels.INFO
+  )
+end
+
 local function loud_path(path)
   return (path:gsub("%.wav$", "")) .. ".loud.wav"
 end
@@ -331,6 +457,29 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
 function M.stop()
   if rec and rec.proc then
     pcall(rec.proc.write, rec.proc, "q")
+  end
+end
+
+-- :TyprNoise
+function M.calibrate()
+  local miss = M.missing()
+  if miss then
+    return vim.notify("typr: " .. miss, vim.log.levels.WARN)
+  end
+  local path = vim.fn.tempname() .. ".wav"
+  vim.notify("typr: listening to the room for 3 s: stay quiet, fan on ...", vim.log.levels.INFO)
+  local ok = pcall(vim.system, record_cmd(path, 3), {}, function()
+    vim.schedule(function()
+      local samples = M.read_pcm16(path)
+      os.remove(path)
+      if not samples or #samples < 16000 then
+        return vim.notify("typr: nothing recorded (microphone allowed for the terminal?)", vim.log.levels.WARN)
+      end
+      M.save_tones(M.tones(samples))
+    end)
+  end)
+  if not ok then
+    vim.notify("typr: ffmpeg failed to start", vim.log.levels.WARN)
   end
 end
 

@@ -28,3 +28,8 @@ end, {})
 vim.api.nvim_create_user_command("TyprAnki", function()
   require("typr.plus.anki").run()
 end, {})
+
+-- 3 s of the room in silence: the fan's tones, cut from your recordings' playback
+vim.api.nvim_create_user_command("TyprNoise", function()
+  require("typr.plus.speak").calibrate()
+end, {})

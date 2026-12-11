@@ -1136,8 +1136,7 @@ lib.run(function()
   vim.g.typr_daily = nil
   vim.cmd "TyprTest sentences"
   vim.wait(100)
-  lib.check("sentences: the rule shown", ui_text():find(grammar.note(spx.sentence[3]):sub(1, 15), 1, true) ~= nil)  -- (its own function: the test function would pass Lua's 200-local limit)
-;
+  lib.check("sentences: the rule shown", ui_text():find(grammar.note(spx.sentence[3]):sub(1, 15), 1, true) ~= nil); -- (its own function: the test function would pass Lua's 200-local limit)
   (function()
     -- auto level: up after 15 right at B1, down after 10 mostly wrong -------
     vim.g.typr_level = "auto"
@@ -1240,19 +1239,58 @@ lib.run(function()
     lib.check("V off: not played", vim.g.typr_replay_voice == false and played == nil)
     vim.g.typr_play = nil
     vim.g.typr_hear = nil
-    -- playback: denoised (12 by default, a number sets it, false turns it off), then leveled
+    -- playback chain: rumble, level, RNNoise (when its model is there),
+    -- afftdn, hiss, level; fan tones notched after :TyprNoise; gate on request
     local sp_mod = require "typr.plus.speak"
+    local fake_model = lib.TMP .. "/bd.rnnn"
+    vim.fn.writefile({ "x" }, fake_model)
+    vim.g.typr_rnnoise_model = fake_model
+    local chain = sp_mod.playback_filter()
     lib.check(
-      "playback: denoise then level",
-      sp_mod.playback_filter():find "^highpass=f=80,afftdn=nr=12" ~= nil
-        and sp_mod.playback_filter():find("loudnorm", 1, true) ~= nil,
-      sp_mod.playback_filter()
+      "playback: rumble, level, RNNoise at 48 kHz, afftdn, hiss, level",
+      chain:find "^highpass=f=80,loudnorm=I=%-23" ~= nil
+        and chain:find("aresample=48000,arnndn=m=", 1, true) ~= nil
+        and chain:find("afftdn=nr=12", 1, true) ~= nil
+        and chain:find("lowpass=f=7500", 1, true) ~= nil
+        and vim.endswith(chain, "loudnorm=I=-16:TP=-1.5:LRA=11"),
+      chain
     )
+    vim.g.typr_rnnoise_model = lib.TMP .. "/missing.rnnn"
+    lib.check("playback: no RNNoise model, the rest still runs", not sp_mod.playback_filter():find("arnndn", 1, true))
+    vim.g.typr_rnnoise_model = fake_model
     vim.g.typr_denoise = 20
     lib.check("playback: denoise strength", sp_mod.playback_filter():find("afftdn=nr=20", 1, true) ~= nil)
     vim.g.typr_denoise = false
     lib.check("playback: denoise off, still leveled", sp_mod.playback_filter() == "loudnorm=I=-16:TP=-1.5:LRA=11")
     vim.g.typr_denoise = nil
+    vim.g.typr_gate = true
+    lib.check("playback: the gate when asked", sp_mod.playback_filter():find("agate=", 1, true) ~= nil)
+    vim.g.typr_gate = nil
+    lib.check("playback: no gate by default", not sp_mod.playback_filter():find("agate", 1, true))
+    -- fan tones: a 120 Hz hum with a 240 Hz harmonic is found, plain noise is not
+    math.randomseed(7)
+    local hum, noise = {}, {}
+    for i = 1, 32000 do
+      local t = i / 16000
+      local n = (math.random() - 0.5) * 600
+      hum[i] = 2000 * math.sin(2 * math.pi * 120 * t) + 900 * math.sin(2 * math.pi * 240 * t) + n
+      noise[i] = n
+    end
+    local tones = sp_mod.tones(hum)
+    lib.check(
+      "fan tones: 120 and 240 Hz found",
+      vim.tbl_contains(tones, 120) and vim.tbl_contains(tones, 240),
+      vim.inspect(tones)
+    )
+    lib.check("fan tones: none in plain noise", #sp_mod.tones(noise) == 0, vim.inspect(sp_mod.tones(noise)))
+    sp_mod.save_tones { 120, 240 }
+    lib.check(
+      "fan tones: notched out of playback",
+      sp_mod.playback_filter():find("bandreject=f=120", 1, true) ~= nil
+        and sp_mod.playback_filter():find("bandreject=f=240", 1, true) ~= nil
+    )
+    sp_mod.save_tones {}
+    vim.g.typr_rnnoise_model = nil
 
     -- writing: a prompt, the check, problems underlined, the record ---------
     vim.g.typr_check = function(text)

@@ -62,7 +62,10 @@ Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
   - **say it** (`S` after a sentence): your voice is recorded (ffmpeg),
     written down by whisper.cpp on your machine and compared word by word;
     the words heard as something else are kept to practise; `R` plays your
-    recording back (denoised and leveled: `typr_denoise`) to compare with the model voice (`a`), `V` plays it after
+    recording back (cleaned: rumble cut, RNNoise for fan noise
+    (`typr_rnnoise_model`), FFT denoise (`typr_denoise`), hiss cut, leveled;
+    `:TyprNoise` finds a fan's tones in 3 s of silence and notches them;
+    `typr_gate` mutes the gaps) to compare with the model voice (`a`), `V` plays it after
     every `S` by itself (`typr_replay_voice`)
     (`brew install whisper-cpp`, model `~/.local/share/whisper/ggml-base.en.bin`);
   - **write** (`:TyprTest write`): a grammar point and a subject; you write
