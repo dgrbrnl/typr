@@ -7,6 +7,10 @@
 -- (File → Import in Anki; deck "typr English") and typr-*.mp3 (macOS say +
 -- ffmpeg), which go into Anki's collection.media folder (copied there
 -- directly when this machine's Anki profile "User 1" exists).
+-- With Anki open and the AnkiConnect add-on (2055492159), the new cards go
+-- straight into the deck instead (cards already there are skipped);
+-- vim.g.typr_ankiconnect_url (http://127.0.0.1:8765). run_sync() does it
+-- headless (the Sunday reminder).
 local M = {}
 
 M.max = 60
@@ -86,6 +90,91 @@ local function audio_name(text)
   return "typr-" .. vim.fn.sha256(text):sub(1, 12) .. ".mp3"
 end
 
+-- AnkiConnect ------------------------------------------------------------
+
+local function connect_url()
+  return vim.g.typr_ankiconnect_url or "http://127.0.0.1:8765"
+end
+
+-- One AnkiConnect call: cb(result) or cb(nil, err).
+function M.connect(action, params, cb)
+  local body = vim.json.encode { action = action, version = 6, params = params or vim.empty_dict() }
+  local ok = pcall(vim.system, { "curl", "-s", "-m", "20", connect_url(), "-X", "POST", "-d", "@-" }, {
+    stdin = body,
+    text = true,
+  }, function(out)
+    vim.schedule(function()
+      local okj, r = pcall(vim.json.decode, out.stdout or "")
+      if out.code ~= 0 or not okj or type(r) ~= "table" then
+        return cb(nil, "Anki is not open (or AnkiConnect is missing)")
+      end
+      if r.error ~= nil and r.error ~= vim.NIL then
+        return cb(nil, tostring(r.error))
+      end
+      cb(r.result)
+    end)
+  end)
+  if not ok then
+    cb(nil, "curl failed to start")
+  end
+end
+
+-- Add the cards to the deck: the audio first, then the notes Anki doesn't
+-- have yet (same front = the same card). cb(added, already) or cb(nil, err).
+function M.push(cards, cb)
+  local deck = "typr English"
+  M.connect("createDeck", { deck = deck }, function(_, err)
+    if err then
+      return cb(nil, err)
+    end
+    local notes = {}
+    for _, c in ipairs(cards) do
+      notes[#notes + 1] = {
+        deckName = deck,
+        modelName = "Basic",
+        fields = { Front = c.front, Back = c.back },
+        tags = vim.split(c.tags, " ", { trimempty = true }),
+        options = { allowDuplicate = false, duplicateScope = "deck" },
+      }
+    end
+    M.connect("canAddNotes", { notes = notes }, function(can, err2)
+      if not can then
+        return cb(nil, err2)
+      end
+      local new, media = {}, {}
+      for i, yes in ipairs(can) do
+        if yes then
+          new[#new + 1] = notes[i]
+          if cards[i].audio then
+            media[#media + 1] = cards[i].audio
+          end
+        end
+      end
+      if #new == 0 then
+        return cb(0, #cards)
+      end
+      local function store(i)
+        if i > #media then
+          return M.connect("addNotes", { notes = new }, function(ids, err3)
+            if not ids then
+              return cb(nil, err3)
+            end
+            local n = 0
+            for _, id in ipairs(ids) do
+              n = n + ((id ~= vim.NIL and id) and 1 or 0)
+            end
+            cb(n, #cards - #new)
+          end)
+        end
+        M.connect("storeMediaFile", { filename = vim.fs.basename(media[i]), path = media[i] }, function()
+          store(i + 1)
+        end)
+      end
+      store(1)
+    end)
+  end)
+end
+
 -- Write the cards (and, on macOS, the audio). cb(path, count, audio count).
 function M.export(cb)
   local entries = M.pick()
@@ -100,6 +189,7 @@ function M.export(cb)
     "#deck:typr English",
     "#tags column:3",
   }
+  M.last_cards = {}
   for _, e in ipairs(entries) do
     local sound = can_say and ("[sound:" .. audio_name(e[1]) .. "]") or ""
     local front = esc(M.front(e)) .. "<br><small>" .. esc(e[3]) .. "</small> " .. sound
@@ -110,7 +200,14 @@ function M.export(cb)
       .. "<br><i>"
       .. esc(grammar.note(e[3]) or "")
       .. "</i>"
-    lines[#lines + 1] = table.concat({ front, back, "typr " .. e[2] .. " " .. e[3]:gsub("[^%w]+", "_") }, "\t")
+    local tags = "typr " .. e[2] .. " " .. e[3]:gsub("[^%w]+", "_")
+    lines[#lines + 1] = table.concat({ front, back, tags }, "\t")
+    M.last_cards[#M.last_cards + 1] = {
+      front = front,
+      back = back,
+      tags = tags,
+      audio = can_say and (d .. "/" .. audio_name(e[1])) or nil,
+    }
   end
   local path = d .. "/typr-cards.txt"
   vim.fn.writefile(lines, path)
@@ -162,16 +259,49 @@ function M.export(cb)
   step()
 end
 
+-- :TyprAnki — straight into Anki when it is open, else the import file.
 function M.run()
   vim.notify("typr: writing Anki cards…", vim.log.levels.INFO)
   M.export(function(path, n, audio, media)
-    local where = media and ("audio copied into Anki (" .. media .. ")")
-      or "copy the .mp3 files into Anki's collection.media folder"
-    vim.notify(
-      ("typr: %d cards in %s (%d with audio). In Anki: File → Import that file; %s."):format(n, path, audio, where),
-      vim.log.levels.INFO
-    )
+    M.push(M.last_cards, function(added, already)
+      if added then
+        return vim.notify(
+          ('typr: %d new cards added to Anki\'s "typr English" deck (%d already there).'):format(added, already),
+          vim.log.levels.INFO
+        )
+      end
+      M.notify_file(path, n, audio, media)
+    end)
   end)
+end
+
+-- Headless (the Sunday reminder): export and add to Anki, then print one
+-- line: "added N", "file N" (Anki closed) or "error ...".
+function M.run_sync()
+  local line
+  M.export(function(path, n)
+    M.push(M.last_cards, function(added, err_or_already)
+      line = added and ("added " .. added) or ("file " .. n .. " " .. path .. " (" .. tostring(err_or_already) .. ")")
+    end)
+  end)
+  vim.wait(300000, function()
+    return line ~= nil
+  end, 200)
+  io.stdout:write((line or "error: timed out") .. "\n")
+end
+
+function M.notify_file(path, n, audio, media)
+  local where = media and ("audio copied into Anki (" .. media .. ")")
+    or "copy the .mp3 files into Anki's collection.media folder"
+  vim.notify(
+    ("typr: %d cards in %s (%d with audio). Anki is closed: File → Import that file; %s."):format(
+      n,
+      path,
+      audio,
+      where
+    ),
+    vim.log.levels.INFO
+  )
 end
 
 return M

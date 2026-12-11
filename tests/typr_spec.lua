@@ -1389,6 +1389,35 @@ lib.run(function()
       vim.inspect(exported)
     )
     anki.max = max_was
+    -- with Anki open (a stand-in for AnkiConnect): only new cards are added,
+    -- with their audio
+    local calls, connect_was = {}, anki.connect
+    anki.connect = function(action, params, cb)
+      calls[#calls + 1] = action
+      if action == "canAddNotes" then
+        local r = {}
+        for i = 1, #params.notes do
+          r[i] = i ~= 1 -- the first is already in the deck
+        end
+        return cb(r)
+      elseif action == "addNotes" then
+        calls.added = #params.notes
+        return cb(vim.tbl_map(function()
+          return 1
+        end, params.notes))
+      end
+      cb(true)
+    end
+    local pushed
+    anki.push(anki.last_cards, function(added, already)
+      pushed = { added, already }
+    end)
+    anki.connect = connect_was
+    lib.check(
+      "anki: new cards straight into Anki, the old one skipped",
+      pushed and pushed[1] == #anki.last_cards - 1 and pushed[2] == 1 and calls.added == #anki.last_cards - 1,
+      vim.inspect { pushed, calls }
+    )
     if say_ok == 1 then
       lib.check("anki: audio for every card (macOS)", exported and exported[3] == exported[2], vim.inspect(exported))
     end
