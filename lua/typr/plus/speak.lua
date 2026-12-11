@@ -403,10 +403,10 @@ function M.playback_filter()
     end
   end
   chain[#chain + 1] = "loudnorm=I=-16:TP=-1.5:LRA=11"
-  -- the silence before your first word (the mic waking up, your reaction):
-  -- the playback starts with your voice
-  chain[#chain + 1] = "silenceremove=start_periods=1:start_threshold=-35dB:start_silence=0.05"
-  -- then 0.15 s of silence: the audio device switching from the mic to the
+  -- (the quiet before your first word is cut by prepare(): atrim at
+  -- speech_start(); a "first sound" trim stopped at a breath or the key's
+  -- click and left a second of nothing before the sentence)
+  -- 0.15 s of silence first: the audio device switching from the mic to the
   -- speakers can glitch for a moment (the Scarlett is both), on silence
   chain[#chain + 1] = "adelay=150:all=1"
   return table.concat(chain, ",")
@@ -535,6 +535,54 @@ function M.stop_playback()
   end
 end
 
+-- Where your speech starts in a recording (seconds): the first 0.4 s in
+-- which 28 of 40 slices of 10 ms are 15 dB over the room (the quietest
+-- tenth, the mic's digital silence at the start left out) and within 25 dB
+-- of your loudest; then back to where it rose (0.15 s at most) and 0.12 s
+-- more. A breath, a lip sound or the click of a key is shorter and skipped
+-- (one 0.2 s breath, then 0.8 s of quiet, is what played as "a break"). 0
+-- when unsure.
+function M.speech_start(path)
+  local x = M.read_pcm16(path)
+  if not x or #x < 3200 then
+    return 0
+  end
+  local sr, win = 16000, 160
+  local db = {}
+  for i = 1, #x - win, win do
+    local e = 0
+    for k = i, i + win - 1 do
+      e = e + x[k] * x[k]
+    end
+    db[#db + 1] = 10 * math.log10(e / win + 1)
+  end
+  local sounding = vim.tbl_filter(function(v)
+    return v > 1 -- (not digital silence)
+  end, db)
+  if #sounding < 40 then
+    return 0
+  end
+  table.sort(sounding)
+  local room, loud = sounding[math.max(1, math.floor(#sounding * 0.1))], sounding[#sounding]
+  local th = math.max(room + 15, loud - 25)
+  for i = 1, #db - 40 do
+    local n = 0
+    for k = i, i + 39 do
+      if db[k] > th then
+        n = n + 1
+      end
+    end
+    if n >= 28 then
+      local j, back = i, 0
+      while j > 1 and back < 15 and db[j - 1] > room + 10 do
+        j, back = j - 1, back + 1
+      end
+      return math.max(0, (j - 1) * win / sr - 0.12)
+    end
+  end
+  return 0
+end
+
 -- Make the playback copy of path now (once); waiting(cb) callbacks run
 -- when it is ready (or failed).
 local preparing = {} -- loud path → { callbacks }
@@ -573,7 +621,7 @@ function M.prepare(path, cb)
     "-i",
     path,
     "-af",
-    M.playback_filter(),
+    ("atrim=start=%.2f,asetpts=PTS-STARTPTS,"):format(M.speech_start(path)) .. M.playback_filter(),
     "-ar",
     "16000",
     "-f",

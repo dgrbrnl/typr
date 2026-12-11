@@ -1278,12 +1278,13 @@ lib.run(function()
     vim.g.typr_gate = nil
     lib.check("playback: no gate by default", not sp_mod.playback_filter():find("agate", 1, true))
     lib.check(
-      "playback: RNNoise blended, the silence before the first word trimmed",
+      "playback: RNNoise blended, 0.15 s of silence first",
       (function()
         vim.g.typr_rnnoise_model = fake_model
         local f = sp_mod.playback_filter()
         return f:find(":mix=0.75", 1, true) ~= nil
-          and vim.endswith(f, "silenceremove=start_periods=1:start_threshold=-35dB:start_silence=0.05,adelay=150:all=1")
+          and vim.endswith(f, "adelay=150:all=1")
+          and not f:find("silenceremove", 1, true)
       end)()
     )
     -- fan tones: a 120 Hz hum with a 240 Hz harmonic is found, plain noise is not
@@ -1341,6 +1342,35 @@ lib.run(function()
         vim.wait(5000, function()
           return #got == 2
         end, 20)
+        -- where the speech starts: a click and 0.8 s of quiet before it are
+        -- skipped (they played as "a break"), and no word is cut
+        local wav2 = lib.TMP .. "/onset.wav"
+        vim.fn.system {
+          "ffmpeg",
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          "anoisesrc=d=3.2:c=pink:a=0.002:r=16000",
+          "-f",
+          "lavfi",
+          "-i",
+          "sine=frequency=900:duration=0.12:sample_rate=16000",
+          "-f",
+          "lavfi",
+          "-i",
+          "sine=frequency=220:duration=1.5:sample_rate=16000",
+          "-filter_complex",
+          "[1]volume=0.5,adelay=300:all=1[click];[2]volume=0.4,adelay=1250:all=1[speech];[0][click][speech]amix=inputs=3:normalize=0",
+          "-ar",
+          "16000",
+          "-y",
+          wav2,
+        }
+        local onset = sp_mod.speech_start(wav2)
+        lib.check("speech start: after the click and the quiet, before the speech", onset > 1.0 and onset < 1.25, onset)
         lib.check(
           "playback copy: both waits get the finished file",
           #got == 2
