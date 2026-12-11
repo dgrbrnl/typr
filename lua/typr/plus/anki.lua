@@ -287,7 +287,7 @@ function M.run_sync()
   vim.wait(300000, function()
     return line ~= nil
   end, 200)
-  io.stdout:write((line or "error: timed out") .. "\n")
+  io.write((line or "error: timed out") .. "\n")
 end
 
 function M.notify_file(path, n, audio, media)
