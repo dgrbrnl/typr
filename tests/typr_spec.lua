@@ -1364,28 +1364,240 @@ lib.run(function()
       spoken[#spoken + 1] = { text = text, slow = slow }
     end
     vim.g.typr_play, vim.g.typr_hear = play_none, hear_right
-    -- done speaking: speech then 1.1 s back at the noise; a short pause is not the end
+    -- done speaking: replayed reading by reading as if live
     local sp3 = require "typr.plus.speak"
-    local lv = {}
-    for _ = 1, 10 do
-      lv[#lv + 1] = -75
+    local function stops(levels)
+      local so_far = {}
+      for i, l in ipairs(levels) do
+        so_far[#so_far + 1] = l
+        local v = sp3.done_speaking(so_far)
+        if v then
+          return v, i / 10
+        end
+      end
+      return nil
     end
-    for _ = 1, 20 do
-      lv[#lv + 1] = -45
+    local function series(parts)
+      local out = {}
+      for _, p in ipairs(parts) do
+        for i = 1, p[1] do
+          out[#out + 1] = p[2](i)
+        end
+      end
+      return out
     end
-    local mid = vim.deepcopy(lv)
-    for _ = 1, 6 do
-      mid[#mid + 1] = -74
-    end
-    for _ = 1, 11 do
-      lv[#lv + 1] = -74
-    end
-    lib.check("auto-stop: after 1.1 s of quiet", sp3.done_speaking(lv) and not sp3.done_speaking(mid))
-    local loud = {}
-    for i = 1, 40 do
-      loud[i] = -50 + (i % 3) -- the fan only, no words
-    end
-    lib.check("auto-stop: not before any words", not sp3.done_speaking(loud))
+    -- the voice-band levels of a real recording (a fan in the room; speech
+    -- until about 3.7 s, the recording ran to 12 s)
+    local real = {
+      0,
+      0,
+      0,
+      0,
+      0,
+      -62,
+      -77,
+      -85,
+      -19,
+      -16,
+      -22,
+      -21,
+      -22,
+      -28,
+      -20,
+      -12,
+      -17,
+      -15,
+      -17,
+      -29,
+      -18,
+      -23,
+      -34,
+      -34,
+      -44,
+      -21,
+      -20,
+      -29,
+      -31,
+      -26,
+      -43,
+      -19,
+      -30,
+      -43,
+      -21,
+      -25,
+      -38,
+      -65,
+      -87,
+      -89,
+      -87,
+      -89,
+      -83,
+      -88,
+      -87,
+      -88,
+      -82,
+      -82,
+      -86,
+      -86,
+      -87,
+      -86,
+      -86,
+      -84,
+      -73,
+      -84,
+      -87,
+      -87,
+      -87,
+      -85,
+      -85,
+      -88,
+      -84,
+      -85,
+      -87,
+      -75,
+      -87,
+      -77,
+      -80,
+      -83,
+      -86,
+      -85,
+      -70,
+      -86,
+      -83,
+      -85,
+      -81,
+      -85,
+      -86,
+      -87,
+      -87,
+      -87,
+      -86,
+      -82,
+      -86,
+      -85,
+      -84,
+      -76,
+      -87,
+      -80,
+      -86,
+      -84,
+      -84,
+      -86,
+      -85,
+      -82,
+      -74,
+      -83,
+      -78,
+      -79,
+      -81,
+      -83,
+      -82,
+      -86,
+      -87,
+      -85,
+      -85,
+      -84,
+      -85,
+      -87,
+      -86,
+      -87,
+      -86,
+      -85,
+      -85,
+      -85,
+      -84,
+      -85,
+      -83,
+      -86,
+    }
+    local v1, t1 = stops(real)
+    lib.check(
+      "auto-stop: real recording, soon after the speech",
+      v1 == "done" and t1 > 3.7 and t1 < 5,
+      vim.inspect { v1, t1 }
+    )
+    local v2, t2 = stops(series {
+      {
+        8,
+        function(i)
+          return -60 + (i % 3) * 2
+        end,
+      },
+      {
+        30,
+        function(i)
+          return -45 - (i % 4) * 3
+        end,
+      },
+      {
+        30,
+        function(i)
+          return -60 + (i % 5) * 1.5
+        end,
+      },
+    })
+    lib.check("auto-stop: quiet mic", v2 == "done" and t2 > 3.8 and t2 < 5.5, vim.inspect { v2, t2 })
+    local v3, t3 = stops(series {
+      {
+        5,
+        function(i)
+          return -40 + (i % 3) * 3
+        end,
+      },
+      {
+        25,
+        function(i)
+          return -28 - (i % 3) * 2
+        end,
+      },
+      {
+        30,
+        function(i)
+          return -40 + (i % 4) * 2
+        end,
+      },
+    })
+    lib.check("auto-stop: loud fan", v3 == "done" and t3 > 3 and t3 < 4.6, vim.inspect { v3, t3 })
+    local v4, t4 = stops(series { {
+      120,
+      function(i)
+        return -70 + (i % 7) * 2
+      end,
+    } })
+    lib.check("auto-stop: no words, gives up at 4 s", v4 == "silent" and t4 <= 4.1, vim.inspect { v4, t4 })
+    local v5, t5 = stops(series {
+      {
+        3,
+        function()
+          return -80
+        end,
+      },
+      {
+        15,
+        function()
+          return -20
+        end,
+      },
+      {
+        7,
+        function()
+          return -78
+        end,
+      },
+      {
+        15,
+        function()
+          return -20
+        end,
+      },
+      {
+        15,
+        function()
+          return -80
+        end,
+      },
+    })
+    lib.check("auto-stop: a pause mid-sentence is not the end", v5 == "done" and t5 > 4, vim.inspect { v5, t5 })
 
     -- writing: a prompt, the check, problems underlined, the record ---------
     vim.g.typr_check = function(text)

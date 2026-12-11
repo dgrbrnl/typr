@@ -142,32 +142,65 @@ local function transcribe()
   end
 end
 
--- The level of the sound every 0.1 s, printed on stderr while recording
+-- The level of the voice band (200 Hz-3.8 kHz: under a fan's rumble and
+-- over its hiss) every 0.1 s, on stderr while recording
 -- (lavfi.astats.Overall.RMS_level=-45.3): how the recording knows you have
--- finished speaking.
-M.level_filter = "aresample=16000,asetnsamples=1600,astats=metadata=1:reset=1,"
-  .. "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=/dev/stderr"
+-- finished. The recording itself is written untouched (whisper hears it as is).
+M.level_filter = "[0:a]aresample=16000,asplit[rec][lv];[lv]highpass=f=200,lowpass=f=3800,"
+  .. "asetnsamples=1600,astats=metadata=1:reset=1,"
+  .. "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=/dev/stderr,anullsink"
 
--- Done speaking? levels: dB every 0.1 s so far. The room's noise is the
--- quietest level heard; speech is 12 dB over it; done = speech heard, then
--- 1.1 s back within 6 dB of the noise. Works at any mic gain (nothing fixed).
+-- Done speaking? levels: dB every 0.1 s so far (the voice band). Relative
+-- to this recording, so any mic gain and fan work: the room is a low
+-- percentile of the levels, words 0.5 s (smoothed) 6 dB over it, your
+-- voice a high percentile; quiet = back in the lowest 40% of that range (at
+-- least 5 dB over the room). Returns
+--   "done"    words heard, then 1.1 s quiet
+--   "silent"  no word in the first 4 s (stop: nothing to wait for)
+--   false     keep recording
+-- (On Edgar's recording the fan flickers 13 dB around its level: a fixed
+-- "within 6 dB of the quietest moment" never ended.)
+local function percentile(sorted, p)
+  return sorted[math.max(1, math.min(#sorted, math.floor(#sorted * p + 0.5)))]
+end
+
 function M.done_speaking(levels)
+  if #levels < 8 then
+    return false
+  end
+  local sorted = vim.deepcopy(levels)
+  table.sort(sorted)
+  local room = percentile(sorted, 0.1)
+  -- smoothed over 0.3 s: a voice's wobble stays up, a fan's one-off spike
+  -- flattens
+  local smooth = {}
+  for i = 1, #levels do
+    local a, n = 0, 0
+    for k = math.max(1, i - 2), i do
+      a, n = a + levels[k], n + 1
+    end
+    smooth[i] = a / n
+  end
+  -- words: 0.5 s in a row 6 dB over the room
+  local run, spoke = 0, false
+  for _, l in ipairs(smooth) do
+    run = l > room + 6 and run + 1 or 0
+    spoke = spoke or run >= 5
+  end
+  if not spoke then
+    return #levels >= 40 and "silent" or false
+  end
   if #levels < 15 then
     return false
   end
-  local floor, peak = math.huge, -math.huge
-  for _, l in ipairs(levels) do
-    floor, peak = math.min(floor, l), math.max(peak, l)
-  end
-  if peak < floor + 12 then
-    return false -- not a word yet
-  end
+  local voice = percentile(sorted, 0.9)
+  local quiet = room + math.max(5, (voice - room) * 0.4)
   for i = #levels - 10, #levels do
-    if levels[i] > floor + 6 then
+    if smooth[i] > quiet then
       return false
     end
   end
-  return true
+  return "done"
 end
 
 local function record_cmd(path, seconds)
@@ -182,8 +215,10 @@ local function record_cmd(path, seconds)
       "avfoundation",
       "-i",
       ":" .. tostring(mic or "default"),
-      "-af",
+      "-filter_complex",
       M.level_filter,
+      "-map",
+      "[rec]",
       "-ac",
       "1",
       "-ar",
@@ -203,8 +238,10 @@ local function record_cmd(path, seconds)
     "pulse",
     "-i",
     tostring(mic or "default"),
-    "-af",
+    "-filter_complex",
     M.level_filter,
+    "-map",
+    "[rec]",
     "-ac",
     "1",
     "-ar",
@@ -233,7 +270,7 @@ function M.start(expected, on_done, on_phase)
   end
   -- about 2.5 words a second, slow speech included, plus a margin
   -- the limit, if it never hears you stop: slow speech plus a margin
-  local seconds = math.max(6, math.ceil(#M.words(expected) / 1.5 + 4))
+  local seconds = math.max(5, math.ceil(#M.words(expected) / 2.2 + 3))
   local path = vim.fn.tempname() .. ".wav"
   rec = { expected = expected, on_done = on_done, path = path }
   local r = rec
@@ -251,8 +288,10 @@ function M.start(expected, on_done, on_phase)
       end
     end
     pending = pending:match "[^\n]*$"
-    if not r.auto_stopped and M.done_speaking(levels) then
+    local verdict = not r.auto_stopped and M.done_speaking(levels)
+    if verdict then
       r.auto_stopped = true
+      r.silent = verdict == "silent"
       vim.schedule(M.stop)
     end
   end
@@ -264,6 +303,9 @@ function M.start(expected, on_done, on_phase)
       local st = vim.uv.fs_stat(path)
       if not st or st.size < 2000 then
         return finish(nil, "nothing recorded (microphone allowed for the terminal?)")
+      end
+      if r.silent then
+        return finish(nil, "didn't hear you: speak a little louder or closer")
       end
       if on_phase then
         on_phase "writing"
