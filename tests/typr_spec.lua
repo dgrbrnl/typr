@@ -1136,8 +1136,7 @@ lib.run(function()
   vim.g.typr_daily = nil
   vim.cmd "TyprTest sentences"
   vim.wait(100)
-  lib.check("sentences: the rule shown", ui_text():find(grammar.note(spx.sentence[3]):sub(1, 15), 1, true) ~= nil)
-  -- (its own function: the test function would pass Lua's 200-local limit)
+  lib.check("sentences: the rule shown", ui_text():find(grammar.note(spx.sentence[3]):sub(1, 15), 1, true) ~= nil)  -- (its own function: the test function would pass Lua's 200-local limit)
 ;
   (function()
     -- auto level: up after 15 right at B1, down after 10 mostly wrong -------
@@ -1241,6 +1240,19 @@ lib.run(function()
     lib.check("V off: not played", vim.g.typr_replay_voice == false and played == nil)
     vim.g.typr_play = nil
     vim.g.typr_hear = nil
+    -- playback: denoised (12 by default, a number sets it, false turns it off), then leveled
+    local sp_mod = require "typr.plus.speak"
+    lib.check(
+      "playback: denoise then level",
+      sp_mod.playback_filter():find "^highpass=f=80,afftdn=nr=12" ~= nil
+        and sp_mod.playback_filter():find("loudnorm", 1, true) ~= nil,
+      sp_mod.playback_filter()
+    )
+    vim.g.typr_denoise = 20
+    lib.check("playback: denoise strength", sp_mod.playback_filter():find("afftdn=nr=20", 1, true) ~= nil)
+    vim.g.typr_denoise = false
+    lib.check("playback: denoise off, still leveled", sp_mod.playback_filter() == "loudnorm=I=-16:TP=-1.5:LRA=11")
+    vim.g.typr_denoise = nil
 
     -- writing: a prompt, the check, problems underlined, the record ---------
     vim.g.typr_check = function(text)

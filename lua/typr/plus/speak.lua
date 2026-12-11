@@ -242,9 +242,25 @@ function M.play_cmd(path)
   end
 end
 
--- The copy R plays: brought to speaking loudness (ffmpeg loudnorm). A mic
--- with low gain records far below it (-50 dB on a Scarlett at its default),
+-- The copy R plays: cleaned and brought to speaking loudness. A mic with
+-- low gain records far below it (-40 dB on a Scarlett at its default),
 -- which whisper still understands but a plain playback leaves inaudible.
+--   denoise  rumble under 80 Hz cut, then an FFT noise reduction that learns
+--            the background (ffmpeg afftdn, strength vim.g.typr_denoise, 12
+--            dB; false: off): about 15 dB less hiss between the words
+--   level    -16 LUFS (ffmpeg loudnorm)
+-- Only for listening: whisper gets the recording as it is (it heard a
+-- denoised one worse: "or" for "However").
+function M.playback_filter()
+  local nr = vim.g.typr_denoise
+  local chain = {}
+  if nr ~= false then
+    chain[#chain + 1] = "highpass=f=80"
+    chain[#chain + 1] = ("afftdn=nr=%d:nf=-60:tn=1"):format(tonumber(nr) or 12)
+  end
+  chain[#chain + 1] = "loudnorm=I=-16:TP=-1.5:LRA=11"
+  return table.concat(chain, ",")
+end
 local function loud_path(path)
   return (path:gsub("%.wav$", "")) .. ".loud.wav"
 end
@@ -262,8 +278,8 @@ local function play(path)
   return ok
 end
 
--- R: play your last recording, at speaking loudness. Returns false when
--- there is none.
+-- R: play your last recording, cleaned and at speaking loudness. Returns
+-- false when there is none.
 function M.play_back()
   local path = M.last_recording
   if type(vim.g.typr_play) == "function" then
@@ -284,7 +300,7 @@ function M.play_back()
     "-i",
     path,
     "-af",
-    "loudnorm=I=-16:TP=-1.5:LRA=11",
+    M.playback_filter(),
     "-ar",
     "16000",
     "-y",
