@@ -142,6 +142,34 @@ local function transcribe()
   end
 end
 
+-- The level of the sound every 0.1 s, printed on stderr while recording
+-- (lavfi.astats.Overall.RMS_level=-45.3): how the recording knows you have
+-- finished speaking.
+M.level_filter = "aresample=16000,asetnsamples=1600,astats=metadata=1:reset=1,"
+  .. "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=/dev/stderr"
+
+-- Done speaking? levels: dB every 0.1 s so far. The room's noise is the
+-- quietest level heard; speech is 12 dB over it; done = speech heard, then
+-- 1.1 s back within 6 dB of the noise. Works at any mic gain (nothing fixed).
+function M.done_speaking(levels)
+  if #levels < 15 then
+    return false
+  end
+  local floor, peak = math.huge, -math.huge
+  for _, l in ipairs(levels) do
+    floor, peak = math.min(floor, l), math.max(peak, l)
+  end
+  if peak < floor + 12 then
+    return false -- not a word yet
+  end
+  for i = #levels - 10, #levels do
+    if levels[i] > floor + 6 then
+      return false
+    end
+  end
+  return true
+end
+
 local function record_cmd(path, seconds)
   local mic = vim.g.typr_mic
   if vim.fn.has "mac" == 1 then
@@ -154,6 +182,8 @@ local function record_cmd(path, seconds)
       "avfoundation",
       "-i",
       ":" .. tostring(mic or "default"),
+      "-af",
+      M.level_filter,
       "-ac",
       "1",
       "-ar",
@@ -173,6 +203,8 @@ local function record_cmd(path, seconds)
     "pulse",
     "-i",
     tostring(mic or "default"),
+    "-af",
+    M.level_filter,
     "-ac",
     "1",
     "-ar",
@@ -200,11 +232,31 @@ function M.start(expected, on_done, on_phase)
     return on_done { err = miss }
   end
   -- about 2.5 words a second, slow speech included, plus a margin
-  local seconds = math.max(4, math.ceil(#M.words(expected) / 2 + 3))
+  -- the limit, if it never hears you stop: slow speech plus a margin
+  local seconds = math.max(6, math.ceil(#M.words(expected) / 1.5 + 4))
   local path = vim.fn.tempname() .. ".wav"
   rec = { expected = expected, on_done = on_done, path = path }
   local r = rec
-  local ok, proc = pcall(vim.system, record_cmd(path, seconds), { stdin = true }, function()
+  -- stop by itself once you are done speaking (S still stops it any time)
+  local levels, pending = {}, ""
+  local function on_stderr(_, data)
+    if not data then
+      return
+    end
+    pending = pending .. data
+    for line in pending:gmatch "([^\n]*)\n" do
+      local v = tonumber(line:match "RMS_level=([%-%d%.]+)")
+      if v then
+        levels[#levels + 1] = math.max(v, -100)
+      end
+    end
+    pending = pending:match "[^\n]*$"
+    if not r.auto_stopped and M.done_speaking(levels) then
+      r.auto_stopped = true
+      vim.schedule(M.stop)
+    end
+  end
+  local ok, proc = pcall(vim.system, record_cmd(path, seconds), { stdin = true, stderr = on_stderr }, function()
     vim.schedule(function()
       if rec ~= r then
         return
@@ -391,32 +443,56 @@ local function loud_path(path)
   return (path:gsub("%.wav$", "")) .. ".loud.wav"
 end
 
-local function play(path)
+local play_gen = 0
+local function play(path, on_done)
   if player then
     pcall(player.kill, player, 15)
   end
+  play_gen = play_gen + 1
+  local mine = play_gen
   local cmd = M.play_cmd(path)
   if not cmd then
     return false
   end
-  local ok, p = pcall(vim.system, cmd, {})
+  local ok, p = pcall(vim.system, cmd, {}, function()
+    if on_done then
+      vim.schedule(function()
+        if mine == play_gen then
+          on_done()
+        end
+      end)
+    end
+  end)
   player = ok and p or nil
   return ok
 end
 
--- R: play your last recording, cleaned and at speaking loudness. Returns
--- false when there is none.
-function M.play_back()
+-- Stop a playback (coach cancelled, a new test).
+function M.stop_playback()
+  play_gen = play_gen + 1
+  if player then
+    pcall(player.kill, player, 15)
+    player = nil
+  end
+end
+
+-- R: play your last recording, cleaned and at speaking loudness; on_done()
+-- when it has played. Returns false when there is none.
+function M.play_back(on_done)
   local path = M.last_recording
   if type(vim.g.typr_play) == "function" then
-    return vim.g.typr_play(path) ~= false
+    local r = vim.g.typr_play(path) ~= false
+    if on_done then
+      vim.schedule(on_done)
+    end
+    return r
   end
   if not path or not vim.uv.fs_stat(path) then
     return false
   end
   local loud = loud_path(path)
   if vim.uv.fs_stat(loud) or vim.fn.executable "ffmpeg" == 0 then
-    return play(vim.uv.fs_stat(loud) and loud or path)
+    return play(vim.uv.fs_stat(loud) and loud or path, on_done)
   end
   local ok = pcall(vim.system, {
     "ffmpeg",
@@ -433,10 +509,10 @@ function M.play_back()
     loud,
   }, {}, function(out)
     vim.schedule(function()
-      play(out.code == 0 and vim.uv.fs_stat(loud) and loud or path)
+      play(out.code == 0 and vim.uv.fs_stat(loud) and loud or path, on_done)
     end)
   end)
-  return ok or play(path)
+  return ok or play(path, on_done)
 end
 
 -- A recording and its loud copy.

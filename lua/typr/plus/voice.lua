@@ -11,8 +11,10 @@ M.rate = { normal = 175, slow = 115 } -- words per minute (say, espeak)
 
 local proc
 local warned = false
+local gen = 0 -- a say that was stopped or replaced doesn't call its on_done
 
 function M.stop()
+  gen = gen + 1
   if proc then
     pcall(proc.kill, proc, 15)
     proc = nil
@@ -60,15 +62,21 @@ function M.available()
   return type(vim.g.typr_say) == "function" or M.command "x" ~= nil
 end
 
--- Speak text (slow: about two thirds of the speed). Returns false when
--- nothing can speak (one warning per session).
-function M.say(text, slow)
+-- Speak text (slow: about two thirds of the speed); on_done() once it has
+-- been said (not when stopped). Returns false when nothing can speak (one
+-- warning per session).
+function M.say(text, slow, on_done)
   if not text or text == "" then
     return false
   end
   M.stop()
+  gen = gen + 1
+  local mine = gen
   if type(vim.g.typr_say) == "function" then
     vim.g.typr_say(text, slow)
+    if on_done then
+      vim.schedule(on_done)
+    end
     return true
   end
   local cmd, env = M.command(text, slow)
@@ -79,7 +87,15 @@ function M.say(text, slow)
     end
     return false
   end
-  local ok, p = pcall(vim.system, cmd, { env = env, text = true })
+  local ok, p = pcall(vim.system, cmd, { env = env, text = true }, function()
+    if on_done then
+      vim.schedule(function()
+        if mine == gen then -- (not stopped or replaced meanwhile)
+          on_done()
+        end
+      end)
+    end
+  end)
   proc = ok and p or nil
   return ok
 end

@@ -203,6 +203,7 @@ function M.on_reset(state)
   if S.speaking then
     require("typr.plus.speak").stop()
   end
+  M.coach_cancel()
   voice.stop()
   S.acc = S.new_acc()
   S.clock_t0, S.final, S.time_up, S.pace_raised = nil, false, false, nil
@@ -246,9 +247,13 @@ end
 function M.after_finish(state)
   -- gaps / dictation: the answer, before typr scores (same right / wrong)
   S.reveal(state)
-  -- shadowing: hear the sentence, then say it aloud yourself
-  if voice.on() and spoken[state.config.mode] and not S.duration() then
-    M.say()
+  -- coach: listen, speak, check, again; else shadowing: hear it, say it
+  if spoken[state.config.mode] and not S.duration() then
+    if M.coach_on() then
+      vim.schedule(M.coach_start)
+    elseif voice.on() then
+      M.say()
+    end
   end
   S.extra_h = 2
   state.h = state.h + S.extra_h
@@ -424,6 +429,11 @@ function M.speak()
   if speak.recording() then
     return speak.stop()
   end
+  if S.coach then
+    -- by hand from here: the coach steps aside
+    S.coach_gen = (S.coach_gen or 0) + 1
+    S.coach = nil
+  end
   if not state.finished or not state.default_lines then
     return vim.notify("typr: finish the sentence first, then S to say it", vim.log.levels.INFO)
   end
@@ -447,6 +457,151 @@ function M.speak()
     S.speaking = phase
     S.redraw "stats"
   end)
+end
+
+-- Coach (C) ----------------------------------------------------------------
+-- After each sentence, by itself: (1) the model reads it, (2) you say it
+-- (recorded until you go quiet), (3) whisper checks it. All words right:
+-- your recording plays back, then the next sentence. Not all: the words to
+-- say again, the model slowly, and another try (3 at most); then the words
+-- are kept to practise and ⏎ moves on.
+--   vim.g.typr_coach        on / off (C); the daily plan's sentences use it
+--   vim.g.typr_coach_next   false: stay on the sentence after a right one
+M.coach_tries = 3
+
+function M.coach_on()
+  if vim.g.typr_coach then
+    return true
+  end
+  -- the plan's speaking step
+  return S.routine ~= nil and S.routine.kind == "daily" and S.force_topic ~= nil
+end
+
+local function coach_live(gen)
+  local state = require "typr.state"
+  return S.coach and S.coach.gen == gen and state.finished
+end
+
+local function coach_redraw()
+  S.redraw "stats"
+  S.redraw "mappings"
+end
+
+local coach_listen -- (forward)
+
+local function coach_speak(gen)
+  if not coach_live(gen) then
+    return
+  end
+  local state, speak = require "typr.state", require "typr.plus.speak"
+  S.coach.stage = "speak"
+  S.spoken = nil
+  coach_redraw()
+  speak.start(table.concat(state.default_lines), function(r)
+    if not coach_live(gen) then
+      return
+    end
+    S.spoken, S.speaking = r, nil
+    if not r.total then
+      S.coach.stage = "error"
+      return coach_redraw()
+    end
+    grammar.record_spoken(r.right, r.total, r.missed)
+    stats.save()
+    if r.right == r.total then
+      -- right: hear yourself, then the next sentence
+      S.coach.stage = "good"
+      coach_redraw()
+      speak.play_back(function()
+        if not coach_live(gen) then
+          return
+        end
+        S.coach.stage = "done"
+        coach_redraw()
+        if vim.g.typr_coach_next ~= false then
+          vim.defer_fn(function()
+            if coach_live(gen) then
+              M.next_test()
+            end
+          end, 700)
+        end
+      end)
+    elseif S.coach.try < M.coach_tries then
+      -- not yet: the model slowly, then again
+      S.coach.try = S.coach.try + 1
+      S.coach.stage = "again"
+      coach_redraw()
+      coach_listen(gen, true)
+    else
+      S.coach.stage = "stop"
+      coach_redraw()
+    end
+  end, function(phase)
+    if coach_live(gen) then
+      S.speaking = phase
+      S.coach.stage = phase == "writing" and "check" or S.coach.stage
+      coach_redraw()
+    end
+  end)
+end
+
+coach_listen = function(gen, slow)
+  local state = require "typr.state"
+  if not coach_live(gen) then
+    return
+  end
+  if not slow then
+    S.coach.stage = "listen"
+  end
+  coach_redraw()
+  -- (a short pause first: the typing has just stopped)
+  vim.defer_fn(function()
+    if not coach_live(gen) then
+      return
+    end
+    local said = voice.say(table.concat(state.default_lines), slow, function()
+      coach_speak(gen)
+    end)
+    if not said then
+      coach_speak(gen) -- nothing can speak: straight to your turn
+    end
+  end, slow and 400 or 250)
+end
+
+function M.coach_start()
+  local state = require "typr.state"
+  if not state.finished or not state.default_lines then
+    return
+  end
+  S.coach_gen = (S.coach_gen or 0) + 1
+  S.coach = { gen = S.coach_gen, stage = "listen", try = 1 }
+  coach_listen(S.coach_gen, false)
+end
+
+function M.coach_cancel()
+  S.coach_gen = (S.coach_gen or 0) + 1
+  if S.coach then
+    S.coach = nil
+    voice.stop()
+    local speak = require "typr.plus.speak"
+    if speak.recording() then
+      speak.stop()
+    end
+    speak.stop_playback()
+  end
+end
+
+-- C: coach on / off (on with a finished sentence: starts right away).
+function M.toggle_coach()
+  local state = require "typr.state"
+  vim.g.typr_coach = not vim.g.typr_coach
+  if vim.g.typr_coach and state.finished and spoken[state.config.mode] then
+    M.coach_start()
+  elseif not vim.g.typr_coach then
+    M.coach_cancel()
+  end
+  S.redraw "headerbtns"
+  coach_redraw()
 end
 
 -- opts.topic: write on that grammar point first.
@@ -541,6 +696,7 @@ M.help_lines = {
   { "", "D  daily plan (E after it: write one)    W  warm-up    l  15 / 30 / 60 s" },
   { "Learn", "a  hear it    A  slowly    S  say it (whisper checks)    v  voice on/off" },
   { "", "R  hear your own recording    V  play it after each S on/off" },
+  { "Coach", "C  after each sentence: listen, say it, check; again until right" },
   { "", "x  retype the words you missed    C-s  (typing) hear again, slower" },
   { "", "<Leader>ze / :TyprTest write  write your own sentence (LanguageTool)" },
   { "", ":TyprTest collocations  word partners    :TyprAnki  cards for your phone" },
@@ -841,6 +997,7 @@ function M.keys(buf)
       vim.notify("typr: nothing recorded yet: S after a sentence", vim.log.levels.INFO)
     end
   end, "Hear your own recording")
+  map("C", M.toggle_coach, "Coach: listen, say it, check, again")
   map("V", function()
     vim.g.typr_replay_voice = not vim.g.typr_replay_voice
     vim.notify("typr: play your recording after S " .. (vim.g.typr_replay_voice and "on" or "off"), vim.log.levels.INFO)

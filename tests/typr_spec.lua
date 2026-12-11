@@ -18,6 +18,13 @@ lib.run(function()
   vim.g.typr_say = function(text, slow)
     spoken[#spoken + 1] = { text = text, slow = slow }
   end
+  -- the microphone and the speakers are never used: what you say is the
+  -- sentence itself, playback does nothing (checks set other stand-ins)
+  local function hear_right(expected)
+    return expected
+  end
+  local function play_none() end
+  vim.g.typr_hear, vim.g.typr_play = hear_right, play_none
   -- review picks only where a check asks for them (they would skew the
   -- draws the other checks count)
   require("typr.plus.grammar").review_share = 0
@@ -1237,8 +1244,8 @@ lib.run(function()
     vim.api.nvim_feedkeys("S", "tx", false)
     vim.wait(100)
     lib.check("V off: not played", vim.g.typr_replay_voice == false and played == nil)
-    vim.g.typr_play = nil
-    vim.g.typr_hear = nil
+    vim.g.typr_play = play_none
+    vim.g.typr_hear = hear_right
     -- playback chain: rumble, level, RNNoise (when its model is there),
     -- afftdn, hiss, level; fan tones notched after :TyprNoise; gate on request
     local sp_mod = require "typr.plus.speak"
@@ -1291,6 +1298,94 @@ lib.run(function()
     )
     sp_mod.save_tones {}
     vim.g.typr_rnnoise_model = nil
+
+    -- coach: listen › speak › check; right → your recording, then the next
+    local said, played2 = {}, 0
+    vim.g.typr_say = function(text, slow)
+      said[#said + 1] = { text = text, slow = slow }
+    end
+    vim.g.typr_play = function()
+      played2 = played2 + 1
+    end
+    vim.g.typr_hear = function(expected)
+      return expected
+    end
+    vim.g.typr_coach = true
+    vim.cmd "TyprTest sentences"
+    vim.wait(150)
+    local hdr = ui_text()
+    lib.check(
+      "layout: title, rule and settings rows",
+      hdr:find(" Sentences ", 1, true) ~= nil
+        and hdr:find("C Coach", 1, true) ~= nil
+        and hdr:find("? keys", 1, true) ~= nil,
+      hdr
+    )
+    local cl = state.default_lines[1]
+    vim.api.nvim_feedkeys("i" .. cl, "tx", false)
+    vim.wait(2500, function()
+      return state.default_lines[1] ~= cl
+    end, 50)
+    lib.check("coach: the model read it", said[1] and said[1].text == cl and not said[1].slow, vim.inspect(said))
+    lib.check("coach: all right → your recording played", played2 == 1)
+    lib.check("coach: then the next sentence by itself", state.default_lines[1] ~= cl and not state.finished)
+    -- wrong: the model slowly, try again, 3 tries, then kept to practise
+    said, played2 = {}, 0
+    vim.g.typr_hear = function(expected)
+      return (expected:gsub("^%a+", "Mumble"))
+    end
+    cl = state.default_lines[1]
+    local first = cl:match "^(%a+)"
+    vim.api.nvim_feedkeys("i" .. cl, "tx", false)
+    vim.wait(4000, function()
+      return spx.coach and spx.coach.stage == "stop"
+    end, 50)
+    local cui = ui_text()
+    lib.check(
+      "coach: 3 tries, then stops",
+      spx.coach and spx.coach.stage == "stop" and spx.coach.try == 3,
+      vim.inspect(spx.coach)
+    )
+    lib.check(
+      "coach: replays slowly after a miss",
+      #said == 3 and said[2].slow == true and said[3].slow == true,
+      vim.inspect(said)
+    )
+    lib.check("coach: no playback when wrong", played2 == 0)
+    lib.check(
+      "coach: says what to practise",
+      cui:find("kept to practise", 1, true) ~= nil and cui:find(first:lower(), 1, true) ~= nil,
+      cui
+    )
+    lib.check("coach: stays on the sentence", state.default_lines[1] == cl and state.finished)
+    vim.api.nvim_feedkeys("C", "tx", false)
+    lib.check("C: coach off, its rows gone", vim.g.typr_coach == false and spx.coach == nil)
+    vim.g.typr_say = function(text, slow)
+      spoken[#spoken + 1] = { text = text, slow = slow }
+    end
+    vim.g.typr_play, vim.g.typr_hear = play_none, hear_right
+    -- done speaking: speech then 1.1 s back at the noise; a short pause is not the end
+    local sp3 = require "typr.plus.speak"
+    local lv = {}
+    for _ = 1, 10 do
+      lv[#lv + 1] = -75
+    end
+    for _ = 1, 20 do
+      lv[#lv + 1] = -45
+    end
+    local mid = vim.deepcopy(lv)
+    for _ = 1, 6 do
+      mid[#mid + 1] = -74
+    end
+    for _ = 1, 11 do
+      lv[#lv + 1] = -74
+    end
+    lib.check("auto-stop: after 1.1 s of quiet", sp3.done_speaking(lv) and not sp3.done_speaking(mid))
+    local loud = {}
+    for i = 1, 40 do
+      loud[i] = -50 + (i % 3) -- the fan only, no words
+    end
+    lib.check("auto-stop: not before any words", not sp3.done_speaking(loud))
 
     -- writing: a prompt, the check, problems underlined, the record ---------
     vim.g.typr_check = function(text)

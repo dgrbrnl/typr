@@ -84,6 +84,11 @@ Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
     audio on macOS) in `~/Documents/typr-anki`, for practice on the phone;
     with Anki open and the AnkiConnect add-on (2055492159) the new cards go
     straight into the deck.
+- **Coach** (`C`; the daily plan's weak-point sentences use it): after each
+  sentence the model reads it, you say it (recorded until you go quiet: the
+  noise level is learned, nothing to set), whisper checks it; all words
+  right: your recording plays back, then the next sentence; not: the words
+  to say again, the model slowly, another try (3 at most).
 - **Missed words** (`x` after a test): the words you got wrong, 3 times each.
 - **Daily plan** (`D`, `:TyprTest daily`, about 5 minutes): a drill, your
   weakest grammar point (sentences, then gaps), dictation, a paragraph, 30 s
@@ -93,6 +98,8 @@ Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
 - **Pace caret** (`t`, `T`): a tinted letter moving at a target WPM from your
   first key; auto pace = the mode's average + 5, raised after 3 accurate tests
   at or above it. On a retried text (`r`) it replays your best run (ghost).
+- **Layout**: a title row (type, level, grammar point), the rule in full, a
+  quiet settings row; the result keyboard only when keys were missed.
 - **Live line**: time, WPM, misses on every key. **Result**: WPM, accuracy,
   speed per word, steadiness (how even it was), a keyboard of the misses,
   slowest pairs.

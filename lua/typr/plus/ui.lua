@@ -1,6 +1,7 @@
 -- The typr window: typr's header (Symbols / Numbers / Random / Phrases /
 -- Lines), seconds counter, result box and key list are replaced.
---   header   the settings of the mode on screen with their keys (green = on)
+--   header   title (type, level, grammar point), the rule, the settings keys
+--   coach    in the result rows: listen › speak › check, what to do now
 --   live     time (or time left), WPM and misses, redrawn on every key
 --   result   WPM, accuracy, time, your average and best in this mode; under
 --            it a keyboard with this test's misses (yellow 1, red 2+), the
@@ -12,144 +13,156 @@
 local S = require "typr.plus.shared"
 local M = {}
 
-local function chip(line, key, label, on)
-  line[#line + 1] = { " " .. key .. " ", "Visual" }
-  line[#line + 1] = { " " .. label .. " ", on and "ExGreen" or "CommentFg" }
-end
-
 local function length_label()
   local d = S.duration()
   return d and (d .. "s") or "1 text"
 end
 
--- (hidden during a warm-up, which sets the length itself: room for its counter)
-local function length_chip(line)
-  if not S.routine then
-    chip(line, "l", length_label(), true)
-  end
-end
-
 local topic_modes = { phrases = true, gaps = true, dictation = true, collocations = true, passage = true }
+local spoken_modes = { phrases = true, gaps = true, dictation = true, collocations = true }
 
--- The row between the header and the text: the level and grammar point of
--- the sentence (a paragraph: its kind), "review" when it came back, the
--- level filter (g); the grammar rule in sentences mode, and in gaps /
--- dictation once the test is over (before, it would give the answer away).
-function M.topic()
-  local state = S.state()
-  local s = S.sentence
-  if not topic_modes[state.config.mode] or not s then
-    return { {} }
-  end
-  local line = { { "  " }, { s[2], "ExBlue" }, { " · " .. s[3], "CommentFg" } }
-  if S.review_hit then
-    line[#line + 1] = { "  ↻ review", "ExYellow" }
-  end
-  -- a fixed level says so (auto would only repeat the level at the start)
-  local lvl = vim.g.typr_level
-  if state.config.mode ~= "passage" and lvl and lvl ~= "auto" then
-    line[#line + 1] = { "  (" .. require("typr.plus.grammar").level_label() .. ")", "CommentFg" }
-  end
-  local note = state.config.mode ~= "passage" and require("typr.plus.grammar").note(s[3])
-  if note and (state.config.mode == "phrases" or state.finished) then
-    local used = 0
-    for _, ch in ipairs(line) do
-      used = used + vim.api.nvim_strwidth(ch[1])
-    end
-    local room = state.w_with_pad - used - 3
-    if room >= 12 then
-      if vim.api.nvim_strwidth(note) > room then
-        note = vim.fn.strcharpart(note, 0, room - 1) .. "…"
-      end
-      line[#line + 1] = { "   " .. note, state.finished and "ExGreen" or "ExLightGrey" }
-    end
-  end
-  return { line }
+-- The top three rows (in the place of typr's boxed button row):
+--   title     the test type as a tab, the level and grammar point (or the
+--             file, the drill's keys ...), and on the right a review mark,
+--             the warm-up / plan step, or a hint
+--   rule      the grammar rule in full (in gaps / dictation once it's over:
+--             before, it would give the answer away)
+--   settings  the keys that change this type, quiet: on in green
+local function key_hint(line, k, label, on)
+  line[#line + 1] = { k, "ExBlue" }
+  line[#line + 1] = { " " .. label .. "   ", on and "ExGreen" or "CommentFg" }
 end
+
+local function width(chunks)
+  local w = 0
+  for _, ch in ipairs(chunks) do
+    if ch[1] ~= "_pad_" then
+      w = w + vim.api.nvim_strwidth(ch[1])
+    end
+  end
+  return w
+end
+
+local function fit(text, room, keep_end)
+  if vim.api.nvim_strwidth(text) <= room then
+    return text
+  end
+  if keep_end then
+    return "…" .. vim.fn.strcharpart(text, vim.fn.strchars(text) - room + 1)
+  end
+  return vim.fn.strcharpart(text, 0, room - 1) .. "…"
+end
+
+local mode_titles = {
+  phrases = "Sentences",
+  gaps = "Gaps",
+  dictation = "Dictation",
+  collocations = "Collocations",
+  words = "Words",
+  drill = "Drill",
+  code = "Code",
+  passage = "Paragraph",
+  replay = "Missed words",
+}
 
 function M.header()
   local state, pace = S.state(), require "typr.plus.pace"
-  local c, line = state.config, {}
-  local inner = state.w - (state.xpad * 2) - 4
-  local paced = pace.on()
-  local right
-  local voice = require "typr.plus.voice"
-  if c.mode == "phrases" then
-    chip(line, "p", "Sentences", true)
-    chip(line, "t", pace.label(), paced)
-    chip(line, "e", "Stop", vim.g.typr_stop_on_error)
-    chip(line, "w", "Weak keys", vim.g.typr_weak_keys)
-    chip(line, "v", "Voice", voice.on())
-    length_chip(line)
-  elseif c.mode == "gaps" or c.mode == "dictation" or c.mode == "collocations" then
-    local names = { gaps = "Gaps", dictation = "Dictation", collocations = "Collocations" }
-    chip(line, c.mode == "collocations" and "m" or "p", names[c.mode], true)
-    chip(line, "t", pace.label(), paced)
-    chip(line, "v", "Voice", voice.on())
-    length_chip(line)
-    -- (no stop on error here: what you type is the answer)
-    right = c.mode == "dictation" and "C-s hear again" or "type the whole sentence"
-  elseif c.mode == "code" then
-    chip(line, "p", "Code", true)
-    chip(line, "f", vim.g.typr_code_lang or "all", true)
-    chip(line, ">", "Indent", vim.g.typr_code_indent)
-    chip(line, "t", pace.label(), paced)
-    chip(line, "e", "Stop", vim.g.typr_stop_on_error)
-    length_chip(line)
+  local c = state.config
+  local W = state.w_with_pad
+  local names = require("typr.plus.content").names
+  local title = mode_titles[c.mode] or names[c.mode] or c.mode
+
+  -- title row
+  local line = { { " " .. title .. " ", "PmenuSel" }, { "  " } }
+  local s = S.sentence
+  local right, right_hl
+  if topic_modes[c.mode] and s then
+    line[#line + 1] = { s[2], "ExBlue" }
+    line[#line + 1] = { " · " .. s[3], "ExLightGrey" }
+    local lvl = vim.g.typr_level
+    if c.mode ~= "passage" and lvl and lvl ~= "auto" then
+      line[#line + 1] = { "  (" .. require("typr.plus.grammar").level_label() .. ")", "CommentFg" }
+    end
+    if S.review_hit then
+      right, right_hl = "↻ review", "ExYellow"
+    end
+  elseif c.mode == "code" or c.mode == "writing" then
     right = S.code_src
   elseif c.mode == "drill" then
-    chip(line, "p", "Drill", true)
-    chip(line, "t", pace.label(), paced)
-    chip(line, "e", "Stop", vim.g.typr_stop_on_error)
-    length_chip(line)
     local keys, slow = require("typr.plus.content").focus(state)
-    right = (#keys + #slow > 0)
-        and table.concat(vim.list_extend(vim.list_slice(keys, 1, 4), vim.list_slice(slow, 1, 3)), " ")
-      or "no weak keys yet"
-  elseif c.mode ~= "words" then
-    -- the other types (symbols, shell, names, numbers, passage, writing)
-    chip(line, "m", require("typr.plus.content").names[c.mode] or c.mode, true)
-    chip(line, "t", pace.label(), paced)
-    chip(line, "e", "Stop", vim.g.typr_stop_on_error)
-    length_chip(line)
-    if c.mode == "writing" then
-      right = S.code_src
-    end
-  else
-    chip(line, "p", "Words", true)
-    chip(line, "n", "Num", c.numbers)
-    chip(line, "c", "Caps", vim.g.typr_capitals)
-    chip(line, "s", "Sym", c.symbols)
-    chip(line, "t", pace.label(), paced)
-    chip(line, "e", "Stop", vim.g.typr_stop_on_error)
-    length_chip(line)
+    line[#line + 1] = {
+      (#keys + #slow > 0)
+          and ("weak: " .. table.concat(vim.list_extend(vim.list_slice(keys, 1, 4), vim.list_slice(slow, 1, 3)), " "))
+        or "no weak keys yet",
+      "CommentFg",
+    }
   end
   if S.routine then
     right = ("%s %d/%d"):format(S.routine.kind == "daily" and "daily" or "warm-up", S.routine.i, #S.routine.steps)
-    if S.force_topic then
-      right = right .. " · " .. S.force_topic
-    end
+    right_hl = "ExYellow"
   end
   line[#line + 1] = { "_pad_" }
   if right then
-    local used = 0
-    for _, ch in ipairs(line) do
-      if ch[1] ~= "_pad_" then
-        used = used + vim.api.nvim_strwidth(ch[1])
-      end
-    end
-    local room = inner - used - 1
+    local room = W - width(line) - 1
     if room >= 6 then
-      if vim.api.nvim_strwidth(right) > room then
-        -- a file path keeps its end; a routine its step count
-        right = S.routine and (vim.fn.strcharpart(right, 0, room - 1) .. "…") or ("…" .. right:sub(-(room - 1)))
-      end
-      line[#line + 1] = { right, S.routine and "ExYellow" or "CommentFg" }
+      line[#line + 1] = { fit(right, room, not S.routine), right_hl or "CommentFg" }
     end
   end
-  local lines = { require("volt.ui").hpad(line, inner) }
-  require("volt.ui").border(lines)
-  return lines
+  local rows = { require("volt.ui").hpad(line, W) }
+
+  -- rule row
+  local rule = {}
+  local note = s and topic_modes[c.mode] and c.mode ~= "passage" and require("typr.plus.grammar").note(s[3])
+  local hidden = (c.mode == "gaps" or c.mode == "dictation" or c.mode == "collocations") and not state.finished
+  if note and not hidden then
+    rule = { { "  " .. fit(note, W - 3), state.finished and "ExGreen" or "ExLightGrey" } }
+  elseif note then
+    rule = {
+      {
+        c.mode == "dictation" and "  listen and type what you hear · C-s hear it again"
+          or "  type the whole sentence: the missing words too",
+        "CommentFg",
+      },
+    }
+  elseif S.routine and S.force_topic then
+    rule = { { "  today's point: " .. S.force_topic, "CommentFg" } }
+  end
+  rows[2] = rule
+
+  -- settings row
+  local set, voice = { { "  " } }, require "typr.plus.voice"
+  local paced = pace.on()
+  if c.mode == "words" then
+    key_hint(set, "n", "Num", c.numbers)
+    key_hint(set, "c", "Caps", vim.g.typr_capitals)
+    key_hint(set, "s", "Sym", c.symbols)
+  elseif c.mode == "code" then
+    key_hint(set, "f", vim.g.typr_code_lang or "all", true)
+    key_hint(set, ">", "Indent", vim.g.typr_code_indent)
+  end
+  key_hint(set, "t", pace.label(), paced)
+  if not (c.mode == "gaps" or c.mode == "dictation" or c.mode == "collocations") then
+    key_hint(set, "e", "Stop", vim.g.typr_stop_on_error)
+  end
+  if c.mode == "phrases" then
+    key_hint(set, "w", "Weak keys", vim.g.typr_weak_keys)
+  end
+  if spoken_modes[c.mode] then
+    key_hint(set, "C", "Coach", vim.g.typr_coach)
+    key_hint(set, "v", "Voice", voice.on())
+  end
+  if not S.routine then
+    key_hint(set, "l", length_label(), true)
+  end
+  set[#set + 1] = { "_pad_" }
+  set[#set + 1] = { "? keys", "CommentFg" }
+  rows[3] = require("volt.ui").hpad(set, W)
+  return rows
+end
+
+-- (the row under the settings: left empty, the text comes next)
+function M.topic()
+  return { {} }
 end
 
 local function centered(state, chunks)
@@ -213,7 +226,66 @@ function M.speed_line()
 end
 
 -- What goes beside the keyboard, one list of chunks per row.
-function M.notes()
+-- Coach's three rows: the steps (the one now lit), what to do, and a hint.
+local coach_steps = { "listen", "speak", "check" }
+local coach_order = { listen = 1, again = 1, speak = 2, check = 3, good = 4, done = 4, stop = 4, error = 4 }
+
+function M.coach_rows(room)
+  local c, sp = S.coach, S.spoken
+  local now = coach_order[c.stage] or 1
+  local row1 = {}
+  for i, st in ipairs(coach_steps) do
+    local hl = i < now and "ExGreen" or i == now and "ExBlue" or "CommentFg"
+    row1[#row1 + 1] = { (i < now and "✓ " or (i .. " ")) .. st, hl }
+    row1[#row1 + 1] = { i < #coach_steps and "  ›  " or "", "CommentFg" }
+  end
+  row1[#row1 + 1] = { ("      try %d/%d"):format(c.try, require("typr.plus").coach_tries), "CommentFg" }
+  local row2, row3 = {}, {}
+  local missed = (sp and sp.missed) or {}
+  if c.stage == "listen" then
+    row2 = { { "♪ listen to the model…", "ExBlue" } }
+  elseif c.stage == "again" then
+    row2 = { { "♪ once more, slowly: listen to ", "ExYellow" } }
+    for i = 1, math.min(#missed, 4) do
+      row2[#row2 + 1] = { missed[i] .. " ", "ExRed" }
+    end
+  elseif c.stage == "speak" then
+    row2 = { { "● your turn: say the sentence", "ExRed" }, { "  (it stops when you go quiet)", "CommentFg" } }
+  elseif c.stage == "check" then
+    row2 = { { "checking what you said…", "CommentFg" } }
+  elseif c.stage == "good" or c.stage == "done" then
+    row2 = {
+      { ("✓ all %d words right"):format(sp and sp.total or 0), "ExGreen" },
+      { c.stage == "good" and "  ♪ that's you" or "  next sentence…", "CommentFg" },
+    }
+  elseif c.stage == "stop" then
+    row2 = { { "kept to practise: ", "ExYellow" } }
+    for i = 1, math.min(#missed, 5) do
+      row2[#row2 + 1] = { missed[i] .. " ", "ExRed" }
+    end
+    row3 = {
+      { "⏎", "ExBlue" },
+      { " next · ", "CommentFg" },
+      { "S", "ExBlue" },
+      { " try again · ", "CommentFg" },
+      { "A", "ExBlue" },
+      { " hear it slowly", "CommentFg" },
+    }
+  elseif c.stage == "error" then
+    row2 = { { (sp and sp.err) or "nothing heard", "ExYellow" } }
+    row3 = { { "S", "ExBlue" }, { " try by hand · ", "CommentFg" }, { "C", "ExBlue" }, { " coach off", "CommentFg" } }
+  end
+  if #row3 == 0 and sp and sp.heard and sp.right and sp.right < sp.total then
+    row3 = { { "heard: ", "CommentFg" }, { vim.fn.strcharpart(sp.heard, 0, room - 8), "ExBlue" } }
+  end
+  return { row1, row2, row3 }
+end
+
+function M.notes(room)
+  room = room or (S.state().w_with_pad - 34)
+  if S.coach then
+    return M.coach_rows(room)
+  end
   local res, out = S.result or {}, {}
   local missed = M.missed()
   if #missed == 0 then
@@ -243,10 +315,9 @@ function M.notes()
       end
       if sp.right < sp.total then
         -- what whisper wrote down, to see where it went another way
-        local room = S.state().w_with_pad - 34 -- (beside the keyboard rows)
         local heard = sp.heard
-        if vim.api.nvim_strwidth(heard) > room then
-          heard = vim.fn.strcharpart(heard, 0, room - 1) .. "…"
+        if vim.api.nvim_strwidth(heard) > room - 8 then
+          heard = vim.fn.strcharpart(heard, 0, room - 9) .. "…"
         end
         out[3] = { { "heard: ", "CommentFg" }, { heard, "ExBlue" } }
       else
@@ -377,6 +448,16 @@ function M.stats()
     local k = m[1]:lower()
     per_key[k] = (per_key[k] or 0) + m[2]
   end
+  -- no misses, no keyboard: the notes get the whole width
+  if next(per_key) == nil then
+    local notes = M.notes(state.w_with_pad - 8)
+    for r = 1, 3 do -- (always three rows: a row left out keeps its old text)
+      local row = { { "  " } }
+      vim.list_extend(row, notes[r] or {})
+      lines[#lines + 1] = row
+    end
+    return lines
+  end
   local notes = M.notes()
   for r, keys in ipairs { "qwertyuiop", "asdfghjkl", "zxcvbnm" } do
     local row = { { string.rep(" ", 1 + r) } }
@@ -411,7 +492,9 @@ function M.mappings()
   if state.finished and #S.missed_words > 0 then
     key(line, "x", "fix " .. math.min(#S.missed_words, 8))
   end
-  if state.finished and topic_modes[state.config.mode] then
+  if S.coach then
+    key(line, "C", "coach off")
+  elseif state.finished and topic_modes[state.config.mode] then
     if S.spoken and S.spoken.total then
       key(line, "R", "you") -- hear your recording
     else
