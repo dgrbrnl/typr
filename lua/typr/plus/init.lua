@@ -444,6 +444,9 @@ function M.speak()
   S.spoken, S.speaking = nil, "recording"
   S.redraw "stats"
   S.redraw "mappings"
+  vim.schedule(function()
+    M.rec_indicator()
+  end)
   speak.start(table.concat(state.default_lines), function(r)
     S.spoken, S.speaking = r, nil
     if r.total then
@@ -492,6 +495,33 @@ end
 
 local coach_listen -- (forward)
 
+-- While recording: the "● REC 0:03" in the action box blinks and counts,
+-- twice a second (a light timer; it stops with the recording).
+local rec_timer
+local function rec_indicator()
+  if rec_timer then
+    return
+  end
+  rec_timer = vim.uv.new_timer()
+  rec_timer:start(
+    500,
+    500,
+    vim.schedule_wrap(function()
+      if not require("typr.plus.speak").recording() then
+        if rec_timer then
+          rec_timer:stop()
+          rec_timer:close()
+          rec_timer = nil
+        end
+        return
+      end
+      S.rec_blink = not S.rec_blink
+      S.redraw "stats"
+    end)
+  )
+end
+M.rec_indicator = rec_indicator
+
 local function coach_speak(gen)
   if not coach_live(gen) then
     return
@@ -500,6 +530,7 @@ local function coach_speak(gen)
   S.coach.stage = "speak"
   S.spoken = nil
   coach_redraw()
+  vim.schedule(rec_indicator)
   speak.start(table.concat(state.default_lines), function(r)
     if not coach_live(gen) then
       return
@@ -902,12 +933,6 @@ function M.attach(buf)
 
   pace.highlights()
   ui.highlights()
-  -- the meter moves with each level while recording
-  require("typr.plus.speak").on_level = function()
-    if S.speaking == "recording" then
-      S.redraw "stats"
-    end
-  end
   ui.solid_backdrop(state)
   vim.schedule(function()
     pace.arm(state)

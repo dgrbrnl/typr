@@ -18,7 +18,7 @@ local rec -- { proc, path, timer, expected, on_done }
 local player -- the playback process
 M.last_recording = nil -- the wav of your last S
 M.live_levels = {} -- the voice-band levels of the recording going on (the meter)
-M.on_level = nil -- called (scheduled) on each new level: the window redraws
+M.rec_started = nil -- vim.uv.now() when the recording going on started
 
 function M.model()
   return vim.g.typr_whisper_model or vim.fn.expand "~/.local/share/whisper/ggml-base.en.bin"
@@ -279,6 +279,7 @@ function M.start(expected, on_done, on_phase)
   -- stop by itself once you are done speaking (S still stops it any time)
   local levels, pending = {}, ""
   M.live_levels = levels
+  M.rec_started = vim.uv.now()
   local function on_stderr(_, data)
     if not data then
       return
@@ -288,9 +289,6 @@ function M.start(expected, on_done, on_phase)
       local v = tonumber(line:match "RMS_level=([%-%d%.]+)")
       if v then
         levels[#levels + 1] = math.max(v, -100)
-        if M.on_level then
-          vim.schedule(M.on_level)
-        end
       end
     end
     pending = pending:match "[^\n]*$"
@@ -316,6 +314,7 @@ function M.start(expected, on_done, on_phase)
       if on_phase then
         on_phase "writing"
       end
+      M.prepare(path) -- (the playback copy, while whisper works)
       transcribe()
     end)
   end)
@@ -362,6 +361,10 @@ end
 --   agate                only with vim.g.typr_gate = true: mutes the gaps
 --                        (gentle; it can clip soft f / th / h)
 --   loudnorm -16         speaking loudness out
+--   silenceremove        the quiet before your first word (it played as a
+--                        delay: 0.8 s on Edgar's recordings)
+-- The copy is made as soon as the recording ends (while whisper works), so
+-- R and the coach play it at once.
 function M.rnnoise_model()
   local m = vim.g.typr_rnnoise_model or vim.fn.expand "~/.local/share/whisper/rnnoise/bd.rnnn"
   return vim.uv.fs_stat(m) and m or nil
@@ -389,7 +392,9 @@ function M.playback_filter()
     local model = M.rnnoise_model()
     if model then
       chain[#chain + 1] = "aresample=48000"
-      chain[#chain + 1] = "arnndn=m=" .. filter_path(model)
+      -- (a quarter of the original kept: full strength can make a voice
+      -- sound warbly)
+      chain[#chain + 1] = "arnndn=m=" .. filter_path(model) .. ":mix=0.75"
     end
     chain[#chain + 1] = ("afftdn=nr=%d:nf=-60:tn=1"):format(tonumber(nr) or 12)
     chain[#chain + 1] = "lowpass=f=7500"
@@ -398,6 +403,9 @@ function M.playback_filter()
     end
   end
   chain[#chain + 1] = "loudnorm=I=-16:TP=-1.5:LRA=11"
+  -- the silence before your first word (the mic waking up, your reaction):
+  -- the playback starts with your voice
+  chain[#chain + 1] = "silenceremove=start_periods=1:start_threshold=-35dB:start_silence=0.05"
   return table.concat(chain, ",")
 end
 
@@ -524,25 +532,35 @@ function M.stop_playback()
   end
 end
 
--- R: play your last recording, cleaned and at speaking loudness; on_done()
--- when it has played. Returns false when there is none.
-function M.play_back(on_done)
-  local path = M.last_recording
-  if type(vim.g.typr_play) == "function" then
-    local r = vim.g.typr_play(path) ~= false
-    if on_done then
-      vim.schedule(on_done)
-    end
-    return r
-  end
-  if not path or not vim.uv.fs_stat(path) then
-    return false
-  end
+-- Make the playback copy of path now (once); waiting(cb) callbacks run
+-- when it is ready (or failed).
+local preparing = {} -- loud path → { callbacks }
+function M.prepare(path, cb)
   local loud = loud_path(path)
-  if vim.uv.fs_stat(loud) or vim.fn.executable "ffmpeg" == 0 then
-    return play(vim.uv.fs_stat(loud) and loud or path, on_done)
+  if vim.uv.fs_stat(loud) then
+    if cb then
+      cb(loud)
+    end
+    return
   end
-  local ok = pcall(vim.system, {
+  if preparing[loud] then
+    if cb then
+      table.insert(preparing[loud], cb)
+    end
+    return
+  end
+  preparing[loud] = { cb }
+  local function done(ok)
+    local cbs = preparing[loud] or {}
+    preparing[loud] = nil
+    for _, f in ipairs(cbs) do
+      f(ok and loud or path)
+    end
+  end
+  if vim.fn.executable "ffmpeg" == 0 then
+    return done(false)
+  end
+  local started = pcall(vim.system, {
     "ffmpeg",
     "-hide_banner",
     "-loglevel",
@@ -557,10 +575,32 @@ function M.play_back(on_done)
     loud,
   }, {}, function(out)
     vim.schedule(function()
-      play(out.code == 0 and vim.uv.fs_stat(loud) and loud or path, on_done)
+      done(out.code == 0 and vim.uv.fs_stat(loud) ~= nil)
     end)
   end)
-  return ok or play(path, on_done)
+  if not started then
+    done(false)
+  end
+end
+
+-- R: play your last recording, cleaned and at speaking loudness; on_done()
+-- when it has played. Returns false when there is none.
+function M.play_back(on_done)
+  local path = M.last_recording
+  if type(vim.g.typr_play) == "function" then
+    local r = vim.g.typr_play(path) ~= false
+    if on_done then
+      vim.schedule(on_done)
+    end
+    return r
+  end
+  if not path or not vim.uv.fs_stat(path) then
+    return false
+  end
+  M.prepare(path, function(file)
+    play(file, on_done)
+  end)
+  return true
 end
 
 -- A recording and its loud copy.

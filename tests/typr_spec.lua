@@ -1259,7 +1259,7 @@ lib.run(function()
         and chain:find("aresample=48000,arnndn=m=", 1, true) ~= nil
         and chain:find("afftdn=nr=12", 1, true) ~= nil
         and chain:find("lowpass=f=7500", 1, true) ~= nil
-        and vim.endswith(chain, "loudnorm=I=-16:TP=-1.5:LRA=11"),
+        and chain:find("loudnorm=I=-16:TP=-1.5:LRA=11", 1, true) ~= nil,
       chain
     )
     vim.g.typr_rnnoise_model = lib.TMP .. "/missing.rnnn"
@@ -1268,12 +1268,24 @@ lib.run(function()
     vim.g.typr_denoise = 20
     lib.check("playback: denoise strength", sp_mod.playback_filter():find("afftdn=nr=20", 1, true) ~= nil)
     vim.g.typr_denoise = false
-    lib.check("playback: denoise off, still leveled", sp_mod.playback_filter() == "loudnorm=I=-16:TP=-1.5:LRA=11")
+    lib.check(
+      "playback: denoise off, still leveled",
+      vim.startswith(sp_mod.playback_filter(), "loudnorm=I=-16:TP=-1.5:LRA=11")
+    )
     vim.g.typr_denoise = nil
     vim.g.typr_gate = true
     lib.check("playback: the gate when asked", sp_mod.playback_filter():find("agate=", 1, true) ~= nil)
     vim.g.typr_gate = nil
     lib.check("playback: no gate by default", not sp_mod.playback_filter():find("agate", 1, true))
+    lib.check(
+      "playback: RNNoise blended, the silence before the first word trimmed",
+      (function()
+        vim.g.typr_rnnoise_model = fake_model
+        local f = sp_mod.playback_filter()
+        return f:find(":mix=0.75", 1, true) ~= nil
+          and vim.endswith(f, "silenceremove=start_periods=1:start_threshold=-35dB:start_silence=0.05")
+      end)()
+    )
     -- fan tones: a 120 Hz hum with a 240 Hz harmonic is found, plain noise is not
     math.randomseed(7)
     local hum, noise = {}, {}
@@ -1379,9 +1391,13 @@ lib.run(function()
     spx.clock_t0 = vim.uv.hrtime()
     lib.check("typing: the header faded", header_hls().TyprFade and not header_hls().PmenuSel)
     spx.clock_t0 = nil
-    -- the meter: bars from the levels, low for the room, high for the voice
-    local m = ui4.meter({ -70, -70, -40, -30, -70 }, 5)
-    lib.check("meter: room low, voice high", m:sub(1, 3) == "▁" and m:find("█", 1, true) ~= nil, m)
+    -- recording: a blinking dot and the time so far
+    local sp5 = require "typr.plus.speak"
+    sp5.rec_started = vim.uv.now() - 3200
+    spx.rec_blink = false
+    local lab = ui4.rec_label()
+    spx.rec_blink = true
+    lib.check("REC: dot and time", lab == "● REC 0:03" and ui4.rec_label() == "○ REC 0:03", lab)
     -- the action box while recording; ⏎ stops the recording
     local cl4 = state.default_lines[1]
     vim.api.nvim_feedkeys("i" .. cl4, "tx", false)
@@ -1400,8 +1416,8 @@ lib.run(function()
     spx.redraw "stats"
     local rui = ui_text()
     lib.check(
-      "recording: SAY IT NOW with the meter",
-      rui:find("SAY IT NOW", 1, true) ~= nil and rui:find("█", 1, true) ~= nil,
+      "recording: SAY IT NOW with REC",
+      rui:find("SAY IT NOW", 1, true) ~= nil and rui:find("REC 0:", 1, true) ~= nil,
       rui
     )
     vim.api.nvim_feedkeys(vim.keycode "<CR>", "tx", false)

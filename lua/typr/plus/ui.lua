@@ -436,38 +436,17 @@ local function fade(rows)
 end
 M.fade = fade
 
--- Equalizer: the last levels while recording, as bars scaled between the
--- room and your loudest so far (the voice band, every 0.1 s).
-local bars = { "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" }
-function M.meter(levels, n)
-  n = n or 24
-  levels = levels or {}
-  if #levels == 0 then
-    return string.rep("▁", n)
-  end
-  local lo, hi = math.huge, -math.huge
-  for _, l in ipairs(levels) do
-    lo, hi = math.min(lo, l), math.max(hi, l)
-  end
-  hi = math.max(hi, lo + 20)
-  local out = {}
-  for i = #levels - n + 1, #levels do
-    local l = levels[i]
-    if not l then
-      out[#out + 1] = "▁"
-    else
-      local k = math.floor((l - lo) / (hi - lo) * 7 + 1.5)
-      out[#out + 1] = bars[math.max(1, math.min(8, k))]
-    end
-  end
-  return table.concat(out)
+-- While recording: a blinking dot and the time so far ("● REC 0:03").
+function M.rec_label()
+  local speak = require "typr.plus.speak"
+  local secs = speak.rec_started and math.floor((vim.uv.now() - speak.rec_started) / 1000) or 0
+  return ("%s REC %d:%02d"):format(S.rec_blink and "○" or "●", math.floor(secs / 60), secs % 60)
 end
 
 -- The action box: what to do now, large, in the place of the result box
 -- while the coach (or S) is at work. { text chunks }, box highlight.
 function M.action()
   local c, sp = S.coach, S.spoken
-  local speak = require "typr.plus.speak"
   local stage = c and c.stage or (S.speaking == "recording" and "speak") or (S.speaking and "check") or nil
   local missed = (sp and sp.missed) or {}
   local function words(list, k)
@@ -485,8 +464,8 @@ function M.action()
       "TyprAction"
   elseif stage == "speak" then
     return {
-      { "  ●  SAY IT NOW   " },
-      { M.meter(speak.live_levels, 22) },
+      { "  ●  SAY IT NOW" },
+      { "     " .. M.rec_label() },
       { "_pad_" },
       { "⏎ done  " },
     },
