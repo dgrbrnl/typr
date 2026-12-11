@@ -113,7 +113,7 @@ local function finish(text, err)
   -- keep this recording for R (the one before goes)
   if r.path then
     if M.last_recording and M.last_recording ~= r.path then
-      os.remove(M.last_recording)
+      M.forget(M.last_recording)
     end
     M.last_recording = vim.uv.fs_stat(r.path) and r.path or nil
   end
@@ -242,15 +242,14 @@ function M.play_cmd(path)
   end
 end
 
--- R: play your last recording. Returns false when there is none.
-function M.play_back()
-  local path = M.last_recording
-  if type(vim.g.typr_play) == "function" then
-    return vim.g.typr_play(path) ~= false
-  end
-  if not path or not vim.uv.fs_stat(path) then
-    return false
-  end
+-- The copy R plays: brought to speaking loudness (ffmpeg loudnorm). A mic
+-- with low gain records far below it (-50 dB on a Scarlett at its default),
+-- which whisper still understands but a plain playback leaves inaudible.
+local function loud_path(path)
+  return (path:gsub("%.wav$", "")) .. ".loud.wav"
+end
+
+local function play(path)
   if player then
     pcall(player.kill, player, 15)
   end
@@ -263,11 +262,52 @@ function M.play_back()
   return ok
 end
 
+-- R: play your last recording, at speaking loudness. Returns false when
+-- there is none.
+function M.play_back()
+  local path = M.last_recording
+  if type(vim.g.typr_play) == "function" then
+    return vim.g.typr_play(path) ~= false
+  end
+  if not path or not vim.uv.fs_stat(path) then
+    return false
+  end
+  local loud = loud_path(path)
+  if vim.uv.fs_stat(loud) or vim.fn.executable "ffmpeg" == 0 then
+    return play(vim.uv.fs_stat(loud) and loud or path)
+  end
+  local ok = pcall(vim.system, {
+    "ffmpeg",
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-i",
+    path,
+    "-af",
+    "loudnorm=I=-16:TP=-1.5:LRA=11",
+    "-ar",
+    "16000",
+    "-y",
+    loud,
+  }, {}, function(out)
+    vim.schedule(function()
+      play(out.code == 0 and vim.uv.fs_stat(loud) and loud or path)
+    end)
+  end)
+  return ok or play(path)
+end
+
+-- A recording and its loud copy.
+function M.forget(path)
+  if path then
+    os.remove(path)
+    os.remove(loud_path(path))
+  end
+end
+
 vim.api.nvim_create_autocmd("VimLeavePre", {
   callback = function()
-    if M.last_recording then
-      os.remove(M.last_recording)
-    end
+    M.forget(M.last_recording)
   end,
 })
 
