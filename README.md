@@ -61,7 +61,9 @@ Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
     gap / dictation sentences at 85%+, down under 50%; or B1 / B2 / C1 / all;
   - **say it** (`S` after a sentence): your voice is recorded (ffmpeg),
     written down by whisper.cpp on your machine and compared word by word;
-    the words heard as something else are kept to practise
+    the words heard as something else are kept to practise; `R` plays your
+    recording back to compare with the model voice (`a`), `V` plays it after
+    every `S` by itself (`typr_replay_voice`)
     (`brew install whisper-cpp`, model `~/.local/share/whisper/ggml-base.en.bin`);
   - **write** (`:TyprTest write`): a grammar point and a subject; you write
     your own sentence and `C-s` checks it with LanguageTool (a local server,

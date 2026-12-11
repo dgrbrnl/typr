@@ -45,7 +45,9 @@ function M.topic()
   if S.review_hit then
     line[#line + 1] = { "  ↻ review", "ExYellow" }
   end
-  if state.config.mode ~= "passage" then
+  -- a fixed level says so (auto would only repeat the level at the start)
+  local lvl = vim.g.typr_level
+  if state.config.mode ~= "passage" and lvl and lvl ~= "auto" then
     line[#line + 1] = { "  (" .. require("typr.plus.grammar").level_label() .. ")", "CommentFg" }
   end
   local note = state.config.mode ~= "passage" and require("typr.plus.grammar").note(s[3])
@@ -239,12 +241,23 @@ function M.notes()
       for i = 1, math.min(#sp.missed, 4) do
         out[2][#out[2] + 1] = { sp.missed[i] .. " ", "ExRed" }
       end
-      local room = S.state().w_with_pad - 34 -- (beside the keyboard rows)
-      local heard = sp.heard
-      if vim.api.nvim_strwidth(heard) > room then
-        heard = vim.fn.strcharpart(heard, 0, room - 1) .. "…"
+      if sp.right < sp.total then
+        -- what whisper wrote down, to see where it went another way
+        local room = S.state().w_with_pad - 34 -- (beside the keyboard rows)
+        local heard = sp.heard
+        if vim.api.nvim_strwidth(heard) > room then
+          heard = vim.fn.strcharpart(heard, 0, room - 1) .. "…"
+        end
+        out[3] = { { "heard: ", "CommentFg" }, { heard, "ExBlue" } }
+      else
+        out[3] = {
+          { "R", "ExBlue" },
+          { " hear yourself · ", "CommentFg" },
+          { "a", "ExBlue" },
+          { " the model", "CommentFg" },
+          { vim.g.typr_replay_voice and "  (auto: V)" or "", "CommentFg" },
+        }
       end
-      out[3] = { { "heard: ", "CommentFg" }, { heard, "ExBlue" } }
     end
     return out
   end
@@ -295,7 +308,11 @@ function M.notes()
       or { { "back to " .. lvl .. " for now", "ExYellow" } }
   elseif (res.reviews or 0) > 0 then
     third = { { "↻ back for review soon", "ExYellow" } }
-  elseif S.state().stats.accuracy and S.state().stats.accuracy < 95 and not ({ gaps = 1, dictation = 1, collocations = 1 })[mode] then
+  elseif
+    S.state().stats.accuracy
+    and S.state().stats.accuracy < 95
+    and not ({ gaps = 1, dictation = 1, collocations = 1 })[mode]
+  then
     -- speed only grows on accurate typing
     third = { { "accuracy first: ", "ExYellow" }, { "slow down until 95%+", "CommentFg" } }
   elseif S.routine and S.routine.kind == "daily" and S.force_topic and mode == "phrases" then
@@ -395,13 +412,23 @@ function M.mappings()
     key(line, "x", "fix " .. math.min(#S.missed_words, 8))
   end
   if state.finished and topic_modes[state.config.mode] then
-    key(line, "S", "say")
+    if S.spoken and S.spoken.total then
+      key(line, "R", "you") -- hear your recording
+    else
+      key(line, "S", "say")
+    end
   end
   key(line, "q", "quit")
   line[#line + 1] = { "_pad_" }
   local today, streak = progress.daily()
   local goal = progress.goal()
-  local right = { { ("today %d/%d"):format(today, goal), today >= goal and "ExGreen" or "CommentFg" } }
+  -- past the goal the count alone reads better than 104/5
+  local right = {
+    {
+      today >= goal and ("today %d"):format(today) or ("today %d/%d"):format(today, goal),
+      today >= goal and "ExGreen" or "CommentFg",
+    },
+  }
   if today >= goal then
     right[#right + 1] = { " ✓", "ExGreen" }
   end

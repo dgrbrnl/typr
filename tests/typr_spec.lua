@@ -1137,8 +1137,9 @@ lib.run(function()
   vim.cmd "TyprTest sentences"
   vim.wait(100)
   lib.check("sentences: the rule shown", ui_text():find(grammar.note(spx.sentence[3]):sub(1, 15), 1, true) ~= nil)
-
-  do -- (a block: the test function would pass Lua's 200-local limit)
+  -- (its own function: the test function would pass Lua's 200-local limit)
+;
+  (function()
     -- auto level: up after 15 right at B1, down after 10 mostly wrong -------
     vim.g.typr_level = "auto"
     local gdat = grammar.data()
@@ -1213,6 +1214,32 @@ lib.run(function()
     vim.api.nvim_feedkeys("S", "tx", false)
     vim.wait(150)
     lib.check("S: all words right", ui_text():find("said all", 1, true) ~= nil, ui_text())
+    local allui = ui_text()
+    lib.check(
+      "S right: no heard line, R / a offered",
+      allui:find("R hear yourself", 1, true) ~= nil and allui:find("heard:", 1, true) == nil,
+      allui
+    )
+    lib.check("footer: R you after S", allui:find(" you ", 1, true) ~= nil, allui)
+    -- R plays your recording (a stand-in player: nothing is played)
+    local played
+    vim.g.typr_play = function(path)
+      played = path or "stub"
+    end
+    vim.api.nvim_feedkeys("R", "tx", false)
+    lib.check("R: your recording played", played ~= nil)
+    -- the option: played after each S by itself
+    played = nil
+    vim.api.nvim_feedkeys("V", "tx", false)
+    vim.api.nvim_feedkeys("S", "tx", false)
+    vim.wait(100)
+    lib.check("V on: played after S by itself", vim.g.typr_replay_voice == true and played ~= nil)
+    vim.api.nvim_feedkeys("V", "tx", false)
+    played = nil
+    vim.api.nvim_feedkeys("S", "tx", false)
+    vim.wait(100)
+    lib.check("V off: not played", vim.g.typr_replay_voice == false and played == nil)
+    vim.g.typr_play = nil
     vim.g.typr_hear = nil
 
     -- writing: a prompt, the check, problems underlined, the record ---------
@@ -1421,7 +1448,7 @@ lib.run(function()
     if say_ok == 1 then
       lib.check("anki: audio for every card (macOS)", exported and exported[3] == exported[2], vim.inspect(exported))
     end
-  end
+  end)()
 
   do
     -- gaps: another right word counts (might / could / may)

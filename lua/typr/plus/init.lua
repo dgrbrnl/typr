@@ -436,6 +436,10 @@ function M.speak()
     if r.total then
       grammar.record_spoken(r.right, r.total, r.missed)
       stats.save()
+      -- the option: hear yourself right away (R does it any time)
+      if vim.g.typr_replay_voice then
+        speak.play_back()
+      end
     end
     S.redraw "stats"
     S.redraw "mappings"
@@ -536,6 +540,7 @@ M.help_lines = {
   { "Type", "p  sentences/gaps/dictation/words/drill/code    m  every type (menu)" },
   { "", "D  daily plan (E after it: write one)    W  warm-up    l  15 / 30 / 60 s" },
   { "Learn", "a  hear it    A  slowly    S  say it (whisper checks)    v  voice on/off" },
+  { "", "R  hear your own recording    V  play it after each S on/off" },
   { "", "x  retype the words you missed    C-s  (typing) hear again, slower" },
   { "", "<Leader>ze / :TyprTest write  write your own sentence (LanguageTool)" },
   { "", ":TyprTest collocations  word partners    :TyprAnki  cards for your phone" },
@@ -830,6 +835,17 @@ function M.keys(buf)
   map("D", M.daily, "Daily plan (again: stop)")
   map("x", M.replay, "Retype the words you missed")
   map("S", M.speak, "Say the sentence (S again: stop)")
+  map("R", function()
+    voice.stop()
+    if not require("typr.plus.speak").play_back() then
+      vim.notify("typr: nothing recorded yet: S after a sentence", vim.log.levels.INFO)
+    end
+  end, "Hear your own recording")
+  map("V", function()
+    vim.g.typr_replay_voice = not vim.g.typr_replay_voice
+    vim.notify("typr: play your recording after S " .. (vim.g.typr_replay_voice and "on" or "off"), vim.log.levels.INFO)
+    S.redraw "stats"
+  end, "Play your recording after each S: on / off")
   map("E", M.write_plan, "Write a sentence (after the daily plan: on its grammar point)")
   map("a", function()
     M.say()

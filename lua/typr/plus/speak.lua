@@ -9,9 +9,14 @@
 --                           ~/.local/share/whisper/ggml-base.en.bin)
 --   vim.g.typr_hear = function(expected) → text: instead of recording (tests)
 -- S starts, S again stops (or it stops by itself after the sentence's time).
+-- R plays your recording back (the last one is kept until the next, or
+-- until Neovim exits); vim.g.typr_replay_voice = true plays it by itself
+-- after each S.
 local M = {}
 
 local rec -- { proc, path, timer, expected, on_done }
+local player -- the playback process
+M.last_recording = nil -- the wav of your last S
 
 function M.model()
   return vim.g.typr_whisper_model or vim.fn.expand "~/.local/share/whisper/ggml-base.en.bin"
@@ -105,8 +110,12 @@ local function finish(text, err)
     r.timer:stop()
     r.timer:close()
   end
+  -- keep this recording for R (the one before goes)
   if r.path then
-    os.remove(r.path)
+    if M.last_recording and M.last_recording ~= r.path then
+      os.remove(M.last_recording)
+    end
+    M.last_recording = vim.uv.fs_stat(r.path) and r.path or nil
   end
   if not text then
     return r.on_done { err = err or "nothing heard" }
@@ -216,6 +225,51 @@ function M.start(expected, on_done, on_phase)
   end
   r.proc = proc
 end
+
+-- The command that plays a wav, or nil.
+function M.play_cmd(path)
+  if vim.fn.has "mac" == 1 and vim.fn.executable "afplay" == 1 then
+    return { "afplay", path }
+  end
+  for _, c in ipairs {
+    { "paplay", path },
+    { "aplay", "-q", path },
+    { "ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", path },
+  } do
+    if vim.fn.executable(c[1]) == 1 then
+      return c
+    end
+  end
+end
+
+-- R: play your last recording. Returns false when there is none.
+function M.play_back()
+  local path = M.last_recording
+  if type(vim.g.typr_play) == "function" then
+    return vim.g.typr_play(path) ~= false
+  end
+  if not path or not vim.uv.fs_stat(path) then
+    return false
+  end
+  if player then
+    pcall(player.kill, player, 15)
+  end
+  local cmd = M.play_cmd(path)
+  if not cmd then
+    return false
+  end
+  local ok, p = pcall(vim.system, cmd, {})
+  player = ok and p or nil
+  return ok
+end
+
+vim.api.nvim_create_autocmd("VimLeavePre", {
+  callback = function()
+    if M.last_recording then
+      os.remove(M.last_recording)
+    end
+  end,
+})
 
 -- S again: stop recording now (ffmpeg ends cleanly on q).
 function M.stop()
