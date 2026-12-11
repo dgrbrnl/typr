@@ -62,12 +62,14 @@ Everything below lives in `lua/typr/plus/`; typr's own modules call into it.
   - **say it** (`S` after a sentence): your voice is recorded (ffmpeg),
     written down by whisper.cpp on your machine and compared word by word;
     the words heard as something else are kept to practise; `R` plays your
-    recording back, recorded at 48 kHz / 24-bit (whisper gets a 16 kHz copy)
-    and produced like a podcast: rumble cut, fan tones notched (`:TyprNoise`),
-    RNNoise at half strength (`typr_rnnoise_mix`), FFT denoise
-    (`typr_denoise`), EQ (-3 dB mud at 250 Hz, +2 dB presence at 4 kHz,
+    recording back, recorded at 48 kHz / 24-bit from the mic's own input of
+    an interface (found once per device; `typr_mic_channel`) and the
+    interface rather than a Bluetooth headset (`typr_mic`); whisper gets a
+    16 kHz copy. Produced like a podcast: rumble cut, fan tones notched
+    (`:TyprNoise`), RNNoise (`typr_rnnoise_mix`, 0.9), FFT denoise
+    (`typr_denoise`), EQ (-4 dB room boom at 300 Hz, +2 dB presence at 4 kHz,
     +1.5 dB air over 10 kHz; `typr_air = false` when the interface adds air),
-    de-esser, 3:1 compressor, gentle expander (`typr_gate`), two-pass
+    de-esser, 2.5:1 compressor, optional expander (`typr_gate`), two-pass
     loudness to -16 LUFS, limiter at -1.5 dBFS; the quiet before the first
     word cut; played by mpv kept running while typr is open (sound in
     ~0.15 s every time; afplay, the fallback, took 0.7-1.2 s); to compare with the model voice (`a`), `V` plays it after

@@ -149,10 +149,13 @@ end
 -- (lavfi.astats.Overall.RMS_level=-45.3): how the recording knows you have
 -- finished. The recording itself is written untouched (whisper hears it as is).
 -- rate: the recording's (48000, or 16000 for :TyprNoise).
-function M.level_filter(rate)
-  return ("[0:a]asplit[a][b];[a]aresample=%d[rec];[b]aresample=16000,highpass=f=200,lowpass=f=3800,"):format(rate)
-    .. "asetnsamples=1600,astats=metadata=1:reset=1,"
-    .. "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=/dev/stderr,anullsink"
+function M.level_filter(rate, channel)
+  -- (the mic's own input, not a fold of all of them)
+  local pick = channel and ("pan=mono|c0=c%d,"):format(channel) or ""
+  return ("[0:a]%sasplit[a][b];[a]aresample=%d[rec];[b]aresample=16000,highpass=f=200,lowpass=f=3800,"):format(
+    pick,
+    rate
+  ) .. "asetnsamples=1600,astats=metadata=1:reset=1," .. "ametadata=print:key=lavfi.astats.Overall.RMS_level:file=/dev/stderr,anullsink"
 end
 
 -- Done speaking? levels: dB every 0.1 s so far (the voice band). Relative
@@ -310,6 +313,69 @@ function M.mic()
   return M._mic
 end
 
+-- Which input of the device has the mic: an interface shows all its inputs
+-- (the Scarlett 4i4: 6, as "5.1"; Edgar's NT1 on input 1, the rest empty or
+-- the loopback), and folding them to mono put the voice ~15 dB down among
+-- them. Found once per device (0.5 s listened to, the input with the most
+-- signal; the first when all are quiet) and kept in typr_plus.json;
+-- vim.g.typr_mic_channel (1-based) to say it. nil: a mono device.
+function M.mic_channel()
+  if vim.g.typr_mic_channel then
+    return tonumber(vim.g.typr_mic_channel) - 1, 99
+  end
+  if vim.fn.has "mac" == 0 then
+    return nil
+  end
+  local stats = require "typr.plus.stats"
+  local d = stats.load()
+  d.speak = d.speak or {}
+  d.speak.channels = d.speak.channels or vim.empty_dict()
+  local mic = M.mic()
+  local known = d.speak.channels[mic]
+  if known then
+    return known.count > 1 and known.index or nil, known.count
+  end
+  local out = vim.fn.system {
+    "ffmpeg",
+    "-hide_banner",
+    "-nostats",
+    "-f",
+    "avfoundation",
+    "-i",
+    ":" .. mic,
+    "-t",
+    "0.5",
+    "-af",
+    "astats=metadata=0:measure_overall=none",
+    "-f",
+    "null",
+    "-",
+  }
+  local best, best_rms, count = 0, -math.huge, 0
+  local ch
+  for line in out:gmatch "[^\n]+" do
+    local c = line:match "Channel: (%d+)"
+    if c then
+      ch = tonumber(c)
+      count = math.max(count, ch)
+    end
+    local rms = line:match "RMS level dB: ([%-%d%.inf]+)"
+    if ch and rms then
+      local v = tonumber(rms) or -math.huge
+      if v > best_rms then
+        best, best_rms = ch - 1, v
+      end
+      ch = nil
+    end
+  end
+  if count == 0 then
+    return nil -- (could not tell: the device as it is)
+  end
+  d.speak.channels[mic] = { index = best, count = count }
+  stats.save()
+  return count > 1 and best or nil, count
+end
+
 -- rate 48000 (default): 24-bit, the full quality a condenser gives; 16000:
 -- 16-bit (:TyprNoise reads the samples itself).
 local function record_cmd(path, seconds, rate)
@@ -318,9 +384,10 @@ local function record_cmd(path, seconds, rate)
     or { "-f", "pulse", "-i", tostring(vim.g.typr_mic or "default") }
   local cmd = { "ffmpeg", "-hide_banner", "-loglevel", "error" }
   vim.list_extend(cmd, input)
+  local channel = vim.fn.has "mac" == 1 and M.mic_channel() or nil
   vim.list_extend(cmd, {
     "-filter_complex",
-    M.level_filter(rate),
+    M.level_filter(rate, channel),
     "-map",
     "[rec]",
     "-ac",
@@ -472,22 +539,25 @@ local function filter_path(p)
 end
 
 -- The podcast chain (playback only, at 48 kHz): everything up to the
--- loudness step, which prepare() measures first (two-pass loudnorm).
---   highpass 80 Hz      rumble (desk, traffic, the fan's hum)
+-- loudness step, which prepare() measures first (two-pass loudnorm). Tuned
+-- on Edgar's NT1 in a room with a fan (voice ~13 dB over the room): words
+-- 33 dB over the gaps (the first chain: 22). RNNoise at full strength or an
+-- expander gained little more and clipped soft syllables (a voice that close
+-- to the room leaves the denoiser little to tell apart).
+--   highpass 90 Hz      rumble (desk, traffic, the fan's hum)
 --   bandreject ...      the fan's own tones (:TyprNoise)
 --   loudnorm -23        an even level for RNNoise (trained on normal speech)
---   arnndn mix 0.5      RNNoise for the fan, half strength: a quiet condenser
---                       (NT1) needs little, and full strength sounds warbly
---                       (vim.g.typr_rnnoise_mix)
---   afftdn              what is left (vim.g.typr_denoise, 10 dB)
---   equalizer -3 250    mud: a large condenser up close sounds boxy
+--   arnndn              RNNoise: fan and room ambience (vim.g.typr_rnnoise_mix,
+--                       0.9: a tenth of the original kept, softer on syllables)
+--   afftdn              what is left (vim.g.typr_denoise, 12 dB)
+--   agate 2:1           only with vim.g.typr_gate = true: the room down 15 dB
+--                       between words, before the compressor raises it
+--   equalizer -4 300    room boom and mud
 --   equalizer +2 4k     presence: clarity, the "radio voice"
 --   highshelf +1.5 10k  air (vim.g.typr_air = false when the Scarlett's Air
 --                       button already adds it)
 --   deesser             the NT1 is bright: softer s / sh
---   acompressor 3:1     even words, the steady podcast sound
---   agate 1.5:1         a gentle expander: the room lower between words
---                       (never more than 12 dB; vim.g.typr_gate = false: off)
+--   acompressor 2.5:1   even words, the steady podcast sound
 -- vim.g.typr_denoise = false: none of it, only leveling.
 function M.podcast_chain()
   local nr = vim.g.typr_denoise
@@ -495,7 +565,7 @@ function M.podcast_chain()
   if nr == false then
     return chain
   end
-  chain[#chain + 1] = "highpass=f=80"
+  chain[#chain + 1] = "highpass=f=90"
   for _, f in ipairs(M.notches()) do
     chain[#chain + 1] = ("bandreject=f=%d:t=h:w=%d"):format(f, math.max(6, math.floor(f / 25)))
   end
@@ -503,19 +573,20 @@ function M.podcast_chain()
   chain[#chain + 1] = "aresample=48000"
   local model = M.rnnoise_model()
   if model then
-    chain[#chain + 1] = ("arnndn=m=%s:mix=%.2f"):format(filter_path(model), tonumber(vim.g.typr_rnnoise_mix) or 0.5)
+    chain[#chain + 1] = ("arnndn=m=%s:mix=%.2f"):format(filter_path(model), tonumber(vim.g.typr_rnnoise_mix) or 0.9)
   end
-  chain[#chain + 1] = ("afftdn=nr=%d:nf=-60:tn=1"):format(tonumber(nr) or 10)
-  chain[#chain + 1] = "equalizer=f=250:t=q:w=1:g=-3"
+  chain[#chain + 1] = ("afftdn=nr=%d:nf=-50:tn=1"):format(tonumber(nr) or 12)
+  -- the room down between words before anything raises it again
+  if vim.g.typr_gate then
+    chain[#chain + 1] = "agate=threshold=0.015:ratio=2:range=0.15:attack=8:release=200:knee=6"
+  end
+  chain[#chain + 1] = "equalizer=f=300:t=q:w=0.8:g=-4"
   chain[#chain + 1] = "equalizer=f=4000:t=q:w=1:g=2"
   if vim.g.typr_air ~= false then
     chain[#chain + 1] = "highshelf=f=10000:g=1.5"
   end
   chain[#chain + 1] = "deesser=i=0.4:m=0.5:f=0.5"
-  chain[#chain + 1] = "acompressor=threshold=-20dB:ratio=3:attack=10:release=150:makeup=2"
-  if vim.g.typr_gate ~= false then
-    chain[#chain + 1] = "agate=threshold=0.01:ratio=1.5:range=0.25:attack=10:release=250"
-  end
+  chain[#chain + 1] = "acompressor=threshold=-18dB:ratio=2.5:attack=15:release=120:makeup=1"
   return chain
 end
 

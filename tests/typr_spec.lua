@@ -1259,17 +1259,17 @@ lib.run(function()
       return str:find(part, 1, true) ~= nil
     end
     lib.check(
-      "podcast chain: rumble, level, RNNoise half, EQ, air, de-ess, compress, expand, loudness, limit",
-      chain:find "^highpass=f=80,loudnorm=I=%-23" ~= nil
+      "podcast chain: rumble, level, RNNoise, EQ, air, de-ess, compress, loudness, limit",
+      chain:find "^highpass=f=90,loudnorm=I=%-23" ~= nil
         and has(chain, "aresample=48000,arnndn=m=")
-        and has(chain, ":mix=0.50")
-        and has(chain, "afftdn=nr=10")
-        and has(chain, "equalizer=f=250:t=q:w=1:g=-3")
+        and has(chain, ":mix=0.90")
+        and has(chain, "afftdn=nr=12")
+        and has(chain, "equalizer=f=300:t=q:w=0.8:g=-4")
         and has(chain, "equalizer=f=4000:t=q:w=1:g=2")
         and has(chain, "highshelf=f=10000:g=1.5")
         and has(chain, "deesser=")
-        and has(chain, "acompressor=threshold=-20dB:ratio=3")
-        and has(chain, "agate=")
+        and has(chain, "acompressor=threshold=-18dB:ratio=2.5")
+        and not has(chain, "agate=")
         and has(chain, "loudnorm=I=-16:TP=-1.5:LRA=11")
         and has(chain, "alimiter=limit=0.84")
         and vim.endswith(chain, "adelay=150:all=1")
@@ -1283,6 +1283,14 @@ lib.run(function()
       input_thresh = "-30.4",
       target_offset = "0.2",
     }
+    lib.check(
+      "recording: the mic's own input of a multi-input device",
+      has(sp_mod.level_filter(48000, 0), "[0:a]pan=mono|c0=c0,asplit")
+        and not has(sp_mod.level_filter(48000, nil), "pan=")
+    )
+    vim.g.typr_mic_channel = 2
+    lib.check("recording: typr_mic_channel (1-based) says the input", sp_mod.mic_channel() == 1)
+    vim.g.typr_mic_channel = nil
     lib.check(
       "recording: 48 kHz kept, the levels from a 16 kHz voice-band branch",
       has(sp_mod.level_filter(48000), "[a]aresample=48000[rec]")
@@ -1307,8 +1315,12 @@ lib.run(function()
     vim.g.typr_air = false
     lib.check("playback: no software air when the Scarlett's Air is on", not has(sp_mod.playback_filter(), "highshelf"))
     vim.g.typr_air = nil
-    vim.g.typr_gate = false
-    lib.check("playback: the expander can be turned off", not has(sp_mod.playback_filter(), "agate"))
+    vim.g.typr_gate = true
+    local gated = sp_mod.playback_filter()
+    lib.check(
+      "playback: the expander when asked, before the compressor",
+      has(gated, "agate") and gated:find("agate=", 1, true) < gated:find("acompressor=", 1, true)
+    )
     vim.g.typr_gate = nil
     vim.g.typr_rnnoise_mix = 0.8
     lib.check("playback: RNNoise strength", has(sp_mod.playback_filter(), ":mix=0.80"))
