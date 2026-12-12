@@ -1118,15 +1118,19 @@ lib.run(function()
     vim.inspect { state.linecount, spx.force_topic }
   )
   vim.g.typr_daily = { { mode = "phrases" } }
+  vim.g.typr_plan_next = "Vim keys <Leader>zk"
   plus.daily()
   vim.wait(100)
   vim.api.nvim_feedkeys("i" .. state.default_lines[1], "tx", false)
   vim.wait(300)
   lib.check(
-    "daily plan done, then write one",
-    ui_text():find("plan done", 1, true) ~= nil and ui_text():find("now write one", 1, true) ~= nil,
+    "daily plan done, then write one, then what comes next",
+    ui_text():find("plan done", 1, true) ~= nil
+      and ui_text():find("now write one", 1, true) ~= nil
+      and ui_text():find("then Vim keys", 1, true) ~= nil,
     ui_text()
   )
+  vim.g.typr_plan_next = nil
   local plan_topic2 = spx.result.routine_done.topic
   vim.api.nvim_feedkeys("E", "tx", false)
   vim.wait(50)

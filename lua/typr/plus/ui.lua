@@ -364,6 +364,11 @@ function M.notes(room)
         { "  now write one: ", "CommentFg" },
         { "E", "ExBlue" },
       }
+      -- what comes after the plan in your routine (vim.g.typr_plan_next,
+      -- e.g. "Vim keys <Leader>zk")
+      if type(vim.g.typr_plan_next) == "string" and vim.g.typr_plan_next ~= "" then
+        third[#third + 1] = { "  · then " .. vim.g.typr_plan_next, "CommentFg" }
+      end
     else
       third = { { ("warm-up done · %d tests · %d wpm · %d%%"):format(r.n, r.wpm, r.acc), "ExGreen" } }
     end
